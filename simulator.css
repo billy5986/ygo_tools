@@ -1,0 +1,1839 @@
+/* ============================================================================
+ * 遊戲王單人演牌場 (Solo Combo Simulator) 專屬樣式表
+ * 風格延續現有深色戰術主題，純淨無 Emoji、桌機/平板/手機全響應式
+ * ============================================================================ */
+
+/* 牌組抽屜中的「開始演牌」主行動按鈕 */
+.btn-start-simulator {
+  width: 100%;
+  height: 40px;
+  margin-bottom: 0.6rem;
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border: 1px solid #38bdf8;
+  color: #ffffff;
+  font-size: 0.94rem;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  border-radius: var(--radius-md, 10px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.btn-start-simulator:hover {
+  background: linear-gradient(135deg, #0369a1, #1d4ed8);
+  border-color: #7dd3fc;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(56, 189, 248, 0.45);
+}
+
+.btn-start-simulator:active {
+  transform: translateY(0);
+}
+
+/* 全螢幕演牌工作區容器 */
+.sim-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: #080d1a;
+  color: #f1f5f9;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.sim-overlay.active {
+  display: flex;
+  animation: simFadeIn 0.18s ease-out;
+}
+
+@keyframes simFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ================= 頂部控制列 ================= */
+.sim-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 1rem;
+  background: rgba(15, 23, 42, 0.96);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sim-topbar-left,
+.sim-topbar-center,
+.sim-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.sim-deck-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #f8fafc;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 0.35rem;
+}
+
+.sim-btn {
+  height: 32px;
+  padding: 0 0.7rem;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #131c31;
+  color: #e2e8f0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+  user-select: none;
+}
+
+.sim-btn:hover:not(:disabled) {
+  background: #1e293b;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.sim-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sim-btn-primary {
+  background: linear-gradient(135deg, #2563eb, #1d4ed8);
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.sim-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #1d4ed8, #1e40af);
+  border-color: #60a5fa;
+}
+
+.sim-btn-accent {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+}
+
+.sim-btn-accent:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.sim-btn-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.sim-btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.sim-btn-sm {
+  height: 28px;
+  padding: 0 0.55rem;
+  font-size: 0.78rem;
+}
+
+.sim-btn-toggle.is-active {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: #10b981;
+  color: #6ee7b7;
+}
+
+.sim-divider {
+  width: 1px;
+  height: 20px;
+  background: rgba(148, 163, 184, 0.2);
+  margin: 0 0.15rem;
+}
+
+/* ================= 主工作區 (左盤面 + 右資訊側欄) ================= */
+.sim-workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sim-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: radial-gradient(circle at 50% 35%, #111c33 0%, #080d1a 75%);
+  position: relative;
+}
+
+/* 狀態條 (通召權、防隕石計數器、Token、快速操作提示) */
+.sim-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.45rem 1rem;
+  background: rgba(15, 23, 42, 0.75);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sim-status-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sim-pill {
+  height: 28px;
+  padding: 0 0.65rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.65);
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.16s;
+}
+
+.sim-pill:hover {
+  border-color: #38bdf8;
+}
+
+.sim-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+.sim-pill.is-used {
+  background: rgba(100, 116, 139, 0.25);
+  border-color: rgba(148, 163, 184, 0.25);
+  color: #94a3b8;
+}
+
+.sim-pill.is-used .sim-pill-dot {
+  background: #64748b;
+}
+
+.sim-pill.summon-danger {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: #f87171;
+  color: #fecaca;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.3);
+}
+
+.sim-pill.summon-danger .sim-pill-dot {
+  background: #ef4444;
+}
+
+.sim-prompt-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 1rem;
+  background: rgba(14, 165, 233, 0.18);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.5);
+  color: #e0f2fe;
+  font-size: 0.84rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.sim-prompt-banner.active {
+  display: flex;
+}
+
+/* ================= OCG 7x3 戰術盤面 ================= */
+.sim-board-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.75rem 1rem;
+  overflow: auto;
+}
+
+.sim-board-grid {
+  width: 100%;
+  max-width: 980px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(76px, 1fr));
+  grid-template-rows: repeat(3, minmax(106px, 1fr));
+  gap: 0.6rem;
+  align-items: stretch;
+}
+
+/* 盤面格子基礎樣式 */
+.sim-slot {
+  position: relative;
+  border-radius: 9px;
+  border: 1.5px dashed rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  aspect-ratio: 0.78;
+  min-height: 106px;
+  transition: border-color 0.16s, background-color 0.16s, box-shadow 0.16s;
+  user-select: none;
+}
+
+.sim-slot-empty-spacer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.sim-slot-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: rgba(148, 163, 184, 0.55);
+  pointer-events: none;
+  text-align: center;
+}
+
+.sim-slot-sublabel {
+  font-size: 0.64rem;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+/* 特殊區域色彩辨識 */
+.sim-slot[data-zone="emz"] {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.06);
+}
+
+.sim-slot[data-zone="mmz"] {
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.sim-slot[data-zone="stz"] {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.04);
+}
+
+.sim-slot[data-zone="field"] {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(16, 185, 129, 0.07);
+}
+
+.sim-slot[data-zone="extra"] {
+  border-style: solid;
+  border-color: rgba(168, 85, 247, 0.4);
+  background: rgba(88, 28, 135, 0.16);
+  cursor: pointer;
+}
+
+.sim-slot[data-zone="deck"] {
+  border-style: solid;
+  border-color: rgba(59, 130, 246, 0.42);
+  background: rgba(30, 58, 138, 0.18);
+  cursor: pointer;
+}
+
+.sim-slot[data-zone="gy"] {
+  border-style: solid;
+  border-color: rgba(148, 163, 184, 0.42);
+  background: rgba(51, 65, 85, 0.24);
+  cursor: pointer;
+}
+
+.sim-slot[data-zone="banished"] {
+  border-style: solid;
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(136, 19, 55, 0.16);
+  cursor: pointer;
+}
+
+.sim-slot[data-zone="extra"]:hover,
+.sim-slot[data-zone="deck"]:hover,
+.sim-slot[data-zone="gy"]:hover,
+.sim-slot[data-zone="banished"]:hover {
+  border-color: #38bdf8;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.22);
+}
+
+/* 靈擺區標記 */
+.sim-pendulum-tag {
+  position: absolute;
+  bottom: 4px;
+  font-size: 0.64rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.sim-pendulum-left {
+  left: 4px;
+  background: rgba(14, 165, 233, 0.2);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.sim-pendulum-right {
+  right: 4px;
+  background: rgba(244, 63, 94, 0.2);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
+/* 連結箭頭指向高亮 */
+.sim-slot.sim-slot-linked {
+  border-color: rgba(56, 189, 248, 0.85);
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.22), 0 0 10px rgba(56, 189, 248, 0.25);
+}
+
+/* 選格目標模式與拖曳懸停 */
+.sim-slot.sim-slot-targetable {
+  border-style: solid;
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.2);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), inset 0 0 16px rgba(56, 189, 248, 0.25);
+  cursor: pointer;
+  animation: simPulseTarget 1.1s infinite ease-in-out;
+}
+
+.sim-slot.sim-slot-dragover {
+  border-style: solid;
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.22);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.4);
+}
+
+@keyframes simPulseTarget {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.3), inset 0 0 12px rgba(56, 189, 248, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.55), inset 0 0 18px rgba(56, 189, 248, 0.35);
+  }
+}
+
+/* 牌堆張數角標 (牌組/額外/墓地/除外) */
+.sim-pile-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 6;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.sim-pile-title {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  font-size: 0.66rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ================= 場上與手牌卡牌本體 ================= */
+.sim-card {
+  position: relative;
+  height: 92%;
+  max-height: 100%;
+  max-width: 100%;
+  aspect-ratio: 59 / 86;
+  border-radius: 5px;
+  background: #1e293b;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+  overflow: visible;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.16s, border-color 0.16s;
+  z-index: 3;
+}
+
+.sim-card:hover {
+  border-color: #38bdf8;
+  box-shadow: 0 6px 16px rgba(56, 189, 248, 0.35);
+}
+
+.sim-card.is-selected {
+  border-color: #fbbf24;
+  box-shadow: 0 0 0 2.5px rgba(251, 191, 36, 0.7), 0 6px 20px rgba(251, 191, 36, 0.35);
+  z-index: 8;
+}
+
+.sim-card-inner {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #0f172a;
+}
+
+.sim-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+
+/* 守備橫置表示 */
+.sim-card.pos-def,
+.sim-card.pos-facedown_def {
+  transform: rotate(-90deg) scale(0.84);
+}
+
+/* 卡背樣式 (裡側守備 / 覆蓋魔陷 / 裡側除外 / 牌組卡背) */
+.sim-card-back {
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(ellipse at center, #78350f 0%, #451a03 55%, #1c1917 100%);
+  border: 2px solid #92400e;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.sim-card-back::before {
+  content: '';
+  width: 58%;
+  height: 70%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, #1c1917 0%, #292524 70%, #78350f 100%);
+  border: 1.5px solid rgba(217, 119, 6, 0.65);
+  position: absolute;
+}
+
+/* 衍生 Token 專屬卡面 */
+.sim-token-face {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  background: linear-gradient(160deg, #334155 0%, #1e293b 55%, #0f172a 100%);
+  border: 1.5px solid #94a3b8;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: center;
+  color: #f8fafc;
+}
+
+.sim-token-badge {
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: #94a3b8;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  padding-bottom: 2px;
+}
+
+.sim-token-name {
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.2;
+  word-break: break-all;
+}
+
+.sim-token-stats {
+  font-size: 0.6rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(15, 23, 42, 0.7);
+  border-radius: 3px;
+  padding: 2px 3px;
+}
+
+/* 超量疊放露邊層次 */
+.sim-card.has-overlays::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translate(4px, 4px);
+  border-radius: 5px;
+  background: #334155;
+  border: 1px solid #fbbf24;
+  z-index: -1;
+}
+
+.sim-card.has-overlays-multi::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translate(7px, 7px);
+  border-radius: 5px;
+  background: #1e293b;
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  z-index: -2;
+}
+
+/* 卡片角標 (已用效果、超量素材數、計數器、裡側標籤) */
+.sim-card-tag {
+  position: absolute;
+  z-index: 9;
+  font-size: 0.6rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  line-height: 1.25;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+}
+
+.sim-tag-used {
+  top: -4px;
+  left: -4px;
+  background: #475569;
+  color: #f8fafc;
+  border: 1px solid #94a3b8;
+}
+
+.sim-card.is-used .sim-card-img {
+  filter: brightness(0.68) saturate(0.75);
+}
+
+.sim-tag-overlay {
+  top: -4px;
+  right: -4px;
+  background: #b45309;
+  color: #fef3c7;
+  border: 1px solid #fbbf24;
+}
+
+.sim-tag-counter {
+  bottom: -4px;
+  right: -4px;
+  background: #6d28d9;
+  color: #ede9fe;
+  border: 1px solid #a78bfa;
+}
+
+.sim-tag-atk {
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 0.58rem;
+  padding: 0 4px;
+}
+
+/* ================= 情境動作浮動條 (Action Bar) ================= */
+.sim-action-bar {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.85rem;
+  background: rgba(15, 23, 42, 0.96);
+  border-top: 1px solid rgba(56, 189, 248, 0.38);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sim-action-bar.active {
+  display: flex;
+}
+
+.sim-action-card-name {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-right: 0.3rem;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sim-action-card-name:hover {
+  color: #e0f2fe;
+  text-decoration: underline;
+}
+
+/* ================= 底部手牌區 (Hand Dock) ================= */
+.sim-hand-dock {
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 0.55rem 1rem 0.65rem;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sim-hand-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sim-hand-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.sim-hand-title strong {
+  color: #f8fafc;
+}
+
+.sim-hand-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sim-hand-list {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  overflow-x: auto;
+  padding: 6px 4px 4px;
+  min-height: 112px;
+  scrollbar-width: thin;
+}
+
+.sim-hand-empty {
+  width: 100%;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.84rem;
+  padding: 1.5rem 0;
+}
+
+.sim-hand-card {
+  width: 72px;
+  height: 105px;
+  flex-shrink: 0;
+}
+
+.sim-hand-card:hover {
+  transform: translateY(-6px);
+}
+
+.sim-hand-card.is-selected {
+  transform: translateY(-8px);
+}
+
+/* ================= 右側資訊側欄 (詳情 / 紀錄 / 快照 / 干擾) ================= */
+.sim-sidebar {
+  background: #0d1424;
+  border-left: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sim-sidebar-tabs {
+  display: flex;
+  background: #0f172a;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  flex-shrink: 0;
+}
+
+.sim-sidebar-tab {
+  flex: 1;
+  height: 38px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #94a3b8;
+  font-size: 0.83rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.sim-sidebar-close-btn {
+  display: none;
+  width: 38px;
+  height: 38px;
+  background: transparent;
+  border: none;
+  border-left: 1px solid rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  font-size: 0.95rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sim-sidebar-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.sim-sidebar-tab:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.sim-sidebar-tab.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.sim-sidebar-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.85rem;
+  display: none;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sim-sidebar-panel.active {
+  display: flex;
+}
+
+/* 詳情面板 */
+.sim-detail-empty {
+  color: #64748b;
+  font-size: 0.85rem;
+  text-align: center;
+  padding: 2rem 0.5rem;
+  line-height: 1.6;
+}
+
+.sim-detail-top {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.sim-detail-thumb {
+  width: 92px;
+  aspect-ratio: 59 / 86;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.sim-detail-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.sim-detail-name {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.3;
+  margin-bottom: 0.35rem;
+}
+
+.sim-detail-sub {
+  font-size: 0.76rem;
+  color: #94a3b8;
+  line-height: 1.45;
+}
+
+.sim-detail-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.sim-stat-chip {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+}
+
+.sim-detail-desc-box {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 0.7rem;
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: #cbd5e1;
+}
+
+.sim-detail-desc-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sim-detail-section-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-bottom: 0.3rem;
+}
+
+/* 步驟紀錄與快照 */
+.sim-log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.sim-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sim-log-item {
+  font-size: 0.78rem;
+  line-height: 1.45;
+  padding: 0.42rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  border-left: 3px solid #38bdf8;
+  color: #e2e8f0;
+}
+
+.sim-log-item.log-interrupt {
+  border-left-color: #f43f5e;
+  background: rgba(136, 19, 55, 0.22);
+  color: #fecdd3;
+}
+
+.sim-log-item.log-system {
+  border-left-color: #94a3b8;
+  color: #94a3b8;
+}
+
+.sim-log-step {
+  font-weight: 800;
+  color: #7dd3fc;
+  margin-right: 0.35rem;
+}
+
+.sim-snapshot-box {
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  padding-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sim-snapshot-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  font-size: 0.78rem;
+}
+
+.sim-snapshot-name {
+  font-weight: 700;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 手坑干擾模擬面板 */
+.sim-interrupt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.45rem;
+}
+
+.sim-interrupt-btn {
+  height: 36px;
+  padding: 0 0.55rem;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+  background: rgba(136, 19, 55, 0.18);
+  color: #fecdd3;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s;
+}
+
+.sim-interrupt-btn:hover {
+  background: rgba(225, 29, 72, 0.3);
+  border-color: #fb7185;
+  color: #ffffff;
+}
+
+.sim-hint-card {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 0.65rem;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #94a3b8;
+}
+
+/* ================= 區域檢視 / 牌組檢索 / 自訂起手 / 翻牌 / Token 子彈窗 ================= */
+.sim-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.sim-modal-backdrop.active {
+  display: flex;
+}
+
+.sim-modal {
+  width: 100%;
+  max-width: 760px;
+  max-height: 86vh;
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+}
+
+.sim-modal-sm {
+  max-width: 440px;
+}
+
+.sim-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  background: #131c31;
+}
+
+.sim-modal-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.sim-modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.sim-modal-close:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.sim-modal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 1rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  flex-wrap: wrap;
+}
+
+.sim-search-input {
+  flex: 1;
+  min-width: 160px;
+  height: 34px;
+  padding: 0 0.7rem;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #080d1a;
+  color: #f8fafc;
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.sim-search-input:focus {
+  border-color: #38bdf8;
+}
+
+.sim-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.85rem 1rem;
+}
+
+.sim-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.65rem 1rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  background: #131c31;
+  flex-wrap: wrap;
+}
+
+/* 彈窗卡片列表格 */
+.sim-zone-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 0.65rem;
+}
+
+.sim-zone-card-tile {
+  background: #131c31;
+  border: 1.5px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  padding: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.sim-zone-card-tile.is-picked {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+.sim-zone-card-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 59 / 86;
+  border-radius: 5px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.sim-zone-card-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sim-zone-card-name {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.sim-zone-card-btns {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+}
+
+.sim-mini-btn {
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #0f172a;
+  color: #cbd5e1;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 3px;
+  white-space: nowrap;
+}
+
+.sim-mini-btn:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+  background: #1e293b;
+}
+
+.sim-mini-btn.btn-full {
+  grid-column: 1 / -1;
+}
+
+/* Token 表單 */
+.sim-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.65rem;
+}
+
+.sim-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.sim-form-field.full {
+  grid-column: 1 / -1;
+}
+
+.sim-form-field label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.sim-form-field input,
+.sim-form-field select {
+  height: 34px;
+  padding: 0 0.65rem;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: #080d1a;
+  color: #f8fafc;
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.sim-preset-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+/* ================= 牌組頂自訂操作與名推理翻牌控制區 ================= */
+.sim-decktop-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem 1rem;
+  background: rgba(15, 23, 42, 0.85);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.sim-decktop-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sim-decktop-row-reasoning {
+  padding-top: 0.5rem;
+  border-top: 1px dashed rgba(148, 163, 184, 0.16);
+}
+
+.sim-decktop-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.sim-num-input {
+  width: 64px;
+  height: 30px;
+  padding: 0 0.45rem;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: #080d1a;
+  color: #f8fafc;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+}
+
+.sim-num-input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.sim-decktop-quick {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sim-decktop-qnum {
+  min-width: 30px;
+  height: 28px;
+  padding: 0 6px;
+}
+
+.sim-decktop-qnum.is-active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.sim-decktop-ops {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* 翻牌卡種角標 */
+.sim-tag-mon-hit {
+  background: #d97706;
+  color: #fffbeb;
+  border: 1px solid #fbbf24;
+}
+
+.sim-tag-spell {
+  background: #047857;
+  color: #ecfdf5;
+  border: 1px solid #34d399;
+}
+
+.sim-tag-trap {
+  background: #be185d;
+  color: #fdf2f8;
+  border: 1px solid #f472b6;
+}
+
+/* 無資訊非公開牌組頂狀態區 */
+.sim-decktop-blind-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  padding: 2rem 1.25rem;
+  text-align: center;
+}
+
+.sim-decktop-blind-stack {
+  position: relative;
+  width: 96px;
+  height: 140px;
+  border-radius: 7px;
+  box-shadow: 5px 5px 0 #1e293b, 9px 9px 0 #0f172a, 0 12px 28px rgba(0, 0, 0, 0.55);
+  overflow: visible;
+}
+
+.sim-decktop-blind-stack .sim-card-back {
+  border-radius: 7px;
+}
+
+.sim-decktop-blind-info {
+  max-width: 480px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.sim-decktop-blind-title {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.sim-decktop-blind-desc {
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: #94a3b8;
+}
+
+/* 手機端側欄切換按鈕 (桌機大螢幕預設隱藏) */
+.sim-mobile-sidebar-btn {
+  display: none;
+}
+
+/* ================= RWD 響應式適配 ================= */
+@media (max-width: 1080px) {
+  .sim-workspace {
+    grid-template-columns: 1fr;
+    position: relative;
+  }
+
+  .sim-mobile-sidebar-btn {
+    display: inline-flex;
+  }
+
+  .sim-sidebar-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sim-sidebar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(360px, 90vw);
+    z-index: 1260;
+    transform: translateX(100%);
+    transition: transform 0.22s ease;
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.65);
+  }
+
+  .sim-sidebar.mobile-open {
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 720px) {
+  .sim-topbar {
+    padding: 0.45rem 0.6rem;
+    gap: 0.4rem;
+  }
+
+  .sim-deck-title {
+    display: none;
+  }
+
+  .sim-btn {
+    height: 30px;
+    padding: 0 0.5rem;
+    font-size: 0.76rem;
+  }
+
+  .sim-status-strip {
+    padding: 0.35rem 0.6rem;
+    gap: 0.35rem;
+  }
+
+  .sim-pill {
+    height: 26px;
+    padding: 0 0.5rem;
+    font-size: 0.72rem;
+  }
+
+  .sim-board-wrap {
+    padding: 0.45rem 0.4rem;
+    align-items: flex-start;
+  }
+
+  .sim-board-grid {
+    grid-template-columns: repeat(7, minmax(46px, 1fr));
+    grid-template-rows: repeat(3, minmax(68px, 1fr));
+    gap: 4px;
+  }
+
+  .sim-slot {
+    min-height: 68px;
+    padding: 2px;
+    border-radius: 6px;
+  }
+
+  .sim-slot-label {
+    font-size: 0.58rem;
+  }
+
+  .sim-slot-sublabel,
+  .sim-pendulum-tag {
+    display: none;
+  }
+
+  .sim-pile-badge {
+    top: 2px;
+    right: 2px;
+    min-width: 17px;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 0.62rem;
+  }
+
+  .sim-pile-title {
+    font-size: 0.54rem;
+    padding: 0 3px;
+    bottom: 2px;
+  }
+
+  .sim-card-tag {
+    font-size: 0.52rem;
+    padding: 0 3px;
+  }
+
+  .sim-hand-dock {
+    padding: 0.4rem 0.6rem;
+  }
+
+  .sim-hand-list {
+    min-height: 86px;
+    gap: 0.38rem;
+  }
+
+  .sim-hand-card {
+    width: 56px;
+    height: 82px;
+  }
+
+  .sim-action-bar {
+    padding: 0.4rem 0.55rem;
+    gap: 0.3rem;
+  }
+
+  .sim-action-card-name {
+    width: 100%;
+    text-align: center;
+    margin-right: 0;
+  }
+}
+
+/* ============================================================================
+ * 手機橫式自動佈局 (實體橫握時自動觸發，無須額外切換按鈕)
+ * 左側全高 7x3 零捲動盤面 + 右側 2 欄手牌區 + 單列極簡頂部/狀態列
+ * ============================================================================ */
+@media (orientation: landscape) and (max-height: 540px) {
+  .sim-workspace {
+    grid-template-columns: 1fr;
+    position: relative;
+  }
+
+  .sim-mobile-sidebar-btn {
+    display: inline-flex;
+  }
+
+  .sim-sidebar-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sim-sidebar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(330px, 50vw);
+    z-index: 1260;
+    transform: translateX(100%);
+    transition: transform 0.22s ease;
+  }
+
+  .sim-sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .sim-topbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0.28rem max(0.6rem, env(safe-area-inset-right)) 0.28rem max(0.6rem, env(safe-area-inset-left));
+    gap: 0.35rem;
+    scrollbar-width: none;
+  }
+
+  .sim-topbar::-webkit-scrollbar,
+  .sim-status-strip::-webkit-scrollbar,
+  .sim-action-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sim-topbar-left,
+  .sim-topbar-center,
+  .sim-topbar-right {
+    flex-wrap: nowrap;
+    gap: 0.3rem;
+    flex-shrink: 0;
+  }
+
+  .sim-deck-title {
+    display: none;
+  }
+
+  .sim-btn {
+    height: 26px;
+    padding: 0 0.48rem;
+    font-size: 0.72rem;
+    border-radius: 6px;
+  }
+
+  .sim-divider {
+    height: 16px;
+  }
+
+  /* 舞台切換為左大盤面 + 右手牌 2 欄 */
+  .sim-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 196px;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  .sim-status-strip {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0.22rem 0.6rem;
+    gap: 0.4rem;
+    scrollbar-width: none;
+  }
+
+  .sim-status-group {
+    flex-wrap: nowrap;
+    gap: 0.32rem;
+    flex-shrink: 0;
+  }
+
+  .sim-pill {
+    height: 22px;
+    padding: 0 0.45rem;
+    font-size: 0.7rem;
+  }
+
+  .sim-prompt-banner {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding: 0.25rem 0.6rem;
+    font-size: 0.76rem;
+  }
+
+  .sim-board-wrap {
+    grid-column: 1;
+    grid-row: 3;
+    padding: 0.3rem 0.45rem;
+    overflow: hidden;
+    align-items: stretch;
+    justify-content: center;
+  }
+
+  .sim-board-grid {
+    height: 100%;
+    max-height: 100%;
+    max-width: 100%;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .sim-slot {
+    min-height: 0;
+    aspect-ratio: auto;
+    height: 100%;
+    padding: 2px;
+    border-radius: 6px;
+  }
+
+  .sim-slot-label {
+    font-size: 0.6rem;
+  }
+
+  .sim-slot-sublabel,
+  .sim-pendulum-tag {
+    display: none;
+  }
+
+  .sim-card {
+    height: 92%;
+    max-width: 92%;
+  }
+
+  .sim-pile-badge {
+    top: 2px;
+    right: 2px;
+    min-width: 17px;
+    height: 15px;
+    padding: 0 4px;
+    font-size: 0.62rem;
+  }
+
+  .sim-pile-title {
+    font-size: 0.56rem;
+    padding: 0 4px;
+    bottom: 2px;
+  }
+
+  .sim-card-tag {
+    font-size: 0.52rem;
+    padding: 0 3px;
+  }
+
+  .sim-action-bar {
+    grid-column: 1;
+    grid-row: 4;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding: 0.26rem 0.5rem;
+    gap: 0.28rem;
+    scrollbar-width: none;
+  }
+
+  .sim-action-card-name {
+    width: auto;
+    max-width: 110px;
+    font-size: 0.72rem;
+    margin-right: 0.2rem;
+    flex-shrink: 0;
+  }
+
+  /* 右側垂直手牌欄 */
+  .sim-hand-dock {
+    grid-column: 2;
+    grid-row: 3 / 5;
+    border-top: none;
+    border-left: 1px solid rgba(148, 163, 184, 0.2);
+    padding: 0.35rem 0.45rem;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sim-hand-header {
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .sim-hand-title {
+    font-size: 0.72rem;
+  }
+
+  .sim-hand-actions {
+    gap: 0.25rem;
+  }
+
+  .sim-hand-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 0.35rem;
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 2px;
+  }
+
+  .sim-hand-empty {
+    grid-column: 1 / -1;
+    font-size: 0.72rem;
+    padding: 0.8rem 0.2rem;
+  }
+
+  .sim-hand-card {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 59 / 86;
+  }
+
+  .sim-hand-card:hover,
+  .sim-hand-card.is-selected {
+    transform: scale(1.03);
+  }
+
+  /* 橫屏彈窗高度與緊湊優化 */
+  .sim-modal-backdrop {
+    padding: 0.4rem;
+  }
+
+  .sim-modal {
+    max-height: 94vh;
+    max-width: 96vw;
+  }
+
+  .sim-modal-header {
+    padding: 0.45rem 0.75rem;
+  }
+
+  .sim-modal-toolbar,
+  .sim-decktop-panel {
+    padding: 0.45rem 0.75rem;
+    gap: 0.35rem;
+  }
+
+  .sim-modal-body {
+    padding: 0.55rem 0.75rem;
+  }
+
+  .sim-modal-footer {
+    padding: 0.42rem 0.75rem;
+  }
+
+  .sim-zone-grid {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 0.45rem;
+  }
+}

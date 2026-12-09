@@ -1,0 +1,1758 @@
+/**
+ * Master Duel 全自動雙人對戰競技場樣式 (玩家 vs 電腦(自己))
+ */
+.mdd-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3200;
+  display: none;
+  flex-direction: column;
+  background: radial-gradient(circle at 50% 44%, #10203b 0%, #070d1b 65%, #040710 100%);
+  color: #e2e8f0;
+  font-family: inherit;
+  user-select: none;
+  overflow: hidden;
+}
+
+.mdd-overlay.active {
+  display: flex;
+}
+
+/* 頂部工具列 */
+.mdd-topbar {
+  height: 44px;
+  padding: 0 0.85rem;
+  background: rgba(8, 13, 26, 0.95);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.mdd-topbar-left,
+.mdd-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.mdd-deck-label {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #bae6fd;
+  margin-left: 0.35rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+
+.mdd-btn {
+  height: 30px;
+  padding: 0 0.72rem;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: #162138;
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.mdd-btn:hover:not(:disabled) {
+  border-color: #38bdf8;
+  color: #ffffff;
+  background: #1e2f4f;
+}
+
+.mdd-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mdd-btn-sm {
+  height: 24px;
+  padding: 0 0.45rem;
+  font-size: 0.7rem;
+}
+
+.mdd-btn-primary {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.mdd-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #0ea5e9, #3b82f6);
+}
+
+.mdd-btn-ghost {
+  background: rgba(15, 23, 42, 0.6);
+  color: #94a3b8;
+}
+
+.mdd-btn-toggle.is-active {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: #fbbf24;
+  color: #fde68a;
+}
+
+.mdd-mobile-side-btn {
+  display: none;
+}
+
+/* 主體雙欄佈局 */
+.mdd-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  overflow: hidden;
+}
+
+.mdd-arena {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0.35rem 0.75rem 0.45rem;
+  gap: 0.28rem;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 雙方玩家資訊與 LP 血條 */
+.mdd-player-hud {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.25rem 0.55rem;
+  background: rgba(10, 17, 34, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+
+.mdd-lp-card {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 215px;
+  padding: 0.2rem 0.45rem;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+
+.mdd-lp-card.is-turn {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.2);
+}
+
+.mdd-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.mdd-avatar.avatar-ai {
+  background: linear-gradient(135deg, #991b1b, #e11d48);
+  border: 1.5px solid #fda4af;
+  color: #ffffff;
+}
+
+.mdd-avatar.avatar-self {
+  background: linear-gradient(135deg, #0369a1, #2563eb);
+  border: 1.5px solid #7dd3fc;
+  color: #ffffff;
+}
+
+.mdd-lp-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mdd-lp-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mdd-pname {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #f1f5f9;
+}
+
+.mdd-lp-num {
+  font-size: 0.92rem;
+  font-weight: 900;
+  color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+}
+
+.mdd-lp-num.is-low {
+  color: #f87171;
+}
+
+.mdd-lp-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.9);
+  overflow: hidden;
+}
+
+.mdd-lp-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.mdd-lp-fill.fill-self {
+  background: linear-gradient(90deg, #0ea5e9, #34d399);
+}
+
+.mdd-lp-fill.fill-opp {
+  background: linear-gradient(90deg, #f43f5e, #fb923c);
+}
+
+/* 對手頂部背面手牌列 */
+.mdd-opp-hand-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1;
+  min-height: 40px;
+}
+
+.mdd-opp-hand-card {
+  width: 28px;
+  height: 40px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+
+.mdd-opp-Quick-piles {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.mdd-mini-pile-btn {
+  height: 26px;
+  padding: 0 0.5rem;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mdd-mini-pile-btn:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+/* 戰況動態橫幅 */
+.mdd-banner-strip {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #fde68a;
+  flex-shrink: 0;
+}
+
+.mdd-chain-pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.25);
+  border: 1px solid #c084fc;
+  color: #f3e8ff;
+  font-size: 0.7rem;
+}
+
+.mdd-banner-text {
+  color: #e0f2fe;
+  text-shadow: 0 1px 6px rgba(14, 165, 233, 0.55);
+}
+
+/* 雙人 5 列 x 7 欄 鏡像決鬥盤 */
+.mdd-board-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mdd-board {
+  width: 100%;
+  max-width: 820px;
+  height: 100%;
+  max-height: 515px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(88, 28, 45, 0.16) 0%, rgba(15, 23, 42, 0.55) 50%, rgba(12, 74, 110, 0.2) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  box-shadow: inset 0 0 36px rgba(2, 6, 23, 0.75);
+}
+
+.mdd-cell {
+  position: relative;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  background: rgba(11, 19, 36, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  overflow: visible;
+}
+
+.mdd-cell.is-opp-cell {
+  border-color: rgba(244, 63, 94, 0.24);
+  background: rgba(26, 13, 28, 0.62);
+}
+
+.mdd-cell.is-emz-cell {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(30, 20, 56, 0.68);
+}
+
+.mdd-cell.is-linked-cell {
+  box-shadow: inset 0 0 12px rgba(52, 211, 153, 0.32);
+  border-color: rgba(52, 211, 153, 0.6);
+}
+
+.mdd-cell-lbl {
+  position: absolute;
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: rgba(148, 163, 184, 0.35);
+  pointer-events: none;
+  letter-spacing: 0.03em;
+}
+
+.mdd-pile-cell {
+  cursor: pointer;
+}
+
+.mdd-pile-cell:hover {
+  border-color: #38bdf8;
+}
+
+.mdd-pile-cell.has-playable-pile {
+  border-color: #fbbf24;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.48), inset 0 0 10px rgba(251, 191, 36, 0.22);
+}
+
+.mdd-pile-card {
+  width: 56%;
+  aspect-ratio: 59 / 86;
+  max-height: 82%;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  pointer-events: none;
+}
+
+.mdd-pile-cnt {
+  position: absolute;
+  bottom: 3px;
+  right: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #f8fafc;
+  font-size: 0.64rem;
+  font-weight: 800;
+  z-index: 4;
+}
+
+/* 中央回合與階段 HUD (位於 EMZ1 與 EMZ2 之間) */
+.mdd-center-hud {
+  grid-column: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 2px 3px;
+  border-radius: 8px;
+  background: rgba(9, 15, 30, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  overflow: hidden;
+}
+
+.mdd-center-hud.turn-opp {
+  border-color: rgba(244, 63, 94, 0.48);
+}
+
+.mdd-turn-badge {
+  font-size: 0.58rem;
+  font-weight: 900;
+  color: #bae6fd;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mdd-center-hud.turn-opp .mdd-turn-badge {
+  color: #fecdd3;
+}
+
+.mdd-phase-track {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: nowrap;
+  gap: 1px;
+}
+
+.mdd-ph-dot {
+  font-size: 0.47rem;
+  font-weight: 800;
+  padding: 1px 2px;
+  border-radius: 2px;
+  color: #64748b;
+  background: rgba(15, 23, 42, 0.8);
+}
+
+.mdd-ph-dot.is-cur {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.mdd-phase-btns {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.mdd-ph-act-btn {
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid #38bdf8;
+  background: rgba(2, 132, 199, 0.32);
+  color: #f0f9ff;
+  font-size: 0.6rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mdd-ph-act-btn.btn-bp {
+  border-color: #f59e0b;
+  background: rgba(217, 119, 6, 0.34);
+  color: #fef3c7;
+}
+
+.mdd-ph-act-btn.btn-ep {
+  border-color: #f43f5e;
+  background: rgba(225, 29, 72, 0.32);
+  color: #ffe4e6;
+}
+
+/* 卡片實體、對手 180 度旋轉、橫置守備與 Master Duel 發光邊框 */
+.mdd-card {
+  position: relative;
+  height: 86%;
+  aspect-ratio: 59 / 86;
+  cursor: pointer;
+  z-index: 3;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mdd-card-frame {
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1.5px solid rgba(148, 163, 184, 0.45);
+  background: #0f172a;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+}
+
+.mdd-card.is-opp .mdd-card-frame {
+  transform: rotate(180deg);
+}
+
+.mdd-card.pos-def .mdd-card-frame,
+.mdd-card.pos-facedown_def .mdd-card-frame {
+  transform: rotate(-90deg) scale(0.92);
+}
+
+.mdd-card.is-opp.pos-def .mdd-card-frame,
+.mdd-card.is-opp.pos-facedown_def .mdd-card-frame {
+  transform: rotate(90deg) scale(0.92);
+}
+
+/* Master Duel 可發動 / 可召喚發光特效 */
+.mdd-card.is-playable .mdd-card-frame {
+  border-color: #fbbf24;
+  box-shadow: 0 0 13px rgba(251, 191, 36, 0.82), 0 0 4px rgba(56, 189, 248, 0.7);
+}
+
+.mdd-card.is-selected .mdd-card-frame {
+  border-color: #38bdf8;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.9);
+}
+
+.mdd-card.is-negated .mdd-card-img {
+  filter: grayscale(100%) brightness(0.68);
+}
+
+.mdd-card.is-attacking {
+  transform: translateY(-6px) scale(1.06);
+}
+
+.mdd-card.is-attack-target .mdd-card-frame {
+  border-color: #ef4444;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.95);
+}
+
+.mdd-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mdd-card-back {
+  width: 100%;
+  height: 100%;
+  background:
+    radial-gradient(ellipse at center, #78350f 0%, #451a03 52%, #1c0a00 100%);
+  border: 2px solid #92400e;
+  box-sizing: border-box;
+  position: relative;
+}
+
+.mdd-card-back::after {
+  content: '';
+  position: absolute;
+  inset: 16% 18%;
+  border-radius: 50%;
+  border: 1.5px solid rgba(251, 191, 36, 0.42);
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.85), rgba(120, 53, 15, 0.3));
+}
+
+.mdd-token-face {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #1e293b, #334155);
+  color: #bae6fd;
+  font-size: 0.6rem;
+  font-weight: 800;
+}
+
+.mdd-stat-bar {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(2, 6, 23, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  font-size: 0.56rem;
+  font-weight: 900;
+  color: #f8fafc;
+  white-space: nowrap;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.mdd-stat-bar.is-atk {
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.mdd-stat-bar.is-def {
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.mdd-tag {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 0.56rem;
+  font-weight: 800;
+  z-index: 6;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mdd-tag.tag-ov {
+  background: #4c1d95;
+  border: 1px solid #c4b5fd;
+  color: #f5f3ff;
+}
+
+.mdd-tag.tag-neg {
+  background: #7f1d1d;
+  border: 1px solid #f87171;
+  color: #fecaca;
+}
+
+/* 浮動合法指令選單 (Master Duel 卡片上方彈出按鈕) */
+.mdd-action-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(7, 12, 24, 0.97);
+  border: 1px solid #fbbf24;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.85);
+  min-width: 122px;
+}
+
+.mdd-pop-btn {
+  height: 27px;
+  padding: 0 0.6rem;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.24), rgba(37, 99, 235, 0.24));
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mdd-pop-btn:hover {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border-color: #fbbf24;
+}
+
+/* 玩家狀態膠囊與連鎖開關 (AUTO / ON / OFF) */
+.mdd-self-status {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.mdd-ns-pill,
+.mdd-rest-tag {
+  font-size: 0.7rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+
+.mdd-ns-pill.is-used {
+  background: rgba(100, 116, 139, 0.2);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #94a3b8;
+}
+
+.mdd-rest-tag {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+}
+
+.mdd-chain-btn {
+  height: 28px;
+  padding: 0 0.75rem;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 900;
+  cursor: pointer;
+  border: 1.5px solid #38bdf8;
+  background: rgba(14, 165, 233, 0.2);
+  color: #e0f2fe;
+}
+
+.mdd-chain-btn.mode-on {
+  border-color: #f43f5e;
+  background: rgba(244, 63, 94, 0.26);
+  color: #ffe4e6;
+}
+
+.mdd-chain-btn.mode-off {
+  border-color: #64748b;
+  background: rgba(30, 41, 59, 0.7);
+  color: #94a3b8;
+}
+
+/* 玩家底部手牌列 */
+.mdd-hand-bar {
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.48rem;
+  padding: 0.2rem 0.5rem;
+  background: rgba(7, 12, 24, 0.76);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.mdd-hand-card-wrap {
+  position: relative;
+  height: 82px;
+  display: flex;
+  align-items: center;
+}
+
+.mdd-hand-card {
+  width: 56px;
+  height: 80px;
+  aspect-ratio: 59 / 86;
+}
+
+.mdd-hand-card:hover,
+.mdd-hand-card.is-playable:hover {
+  transform: translateY(-6px) scale(1.06);
+}
+
+/* 右側詳情與戰況側欄 */
+.mdd-sidebar {
+  background: rgba(8, 13, 26, 0.94);
+  border-left: 1px solid rgba(56, 189, 248, 0.2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.mdd-side-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+}
+
+.mdd-side-tab {
+  height: 36px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #94a3b8;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.mdd-side-tab.active {
+  color: #38bdf8;
+  border-bottom-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.08);
+}
+
+.mdd-side-panel {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.7rem;
+}
+
+.mdd-side-panel.active {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.mdd-detail-head {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+
+.mdd-detail-img {
+  width: 68px;
+  aspect-ratio: 59 / 86;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  flex-shrink: 0;
+}
+
+.mdd-detail-title {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.mdd-detail-sub {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+
+.mdd-detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 0.35rem;
+}
+
+.mdd-detail-chips span {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+}
+
+.mdd-detail-box {
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 8px;
+  padding: 0.55rem 0.65rem;
+}
+
+.mdd-detail-lbl {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #38bdf8;
+  margin-bottom: 0.25rem;
+}
+
+.mdd-detail-txt {
+  font-size: 0.77rem;
+  line-height: 1.56;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+}
+
+.mdd-detail-hidden {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.5rem;
+  padding: 1.5rem 0.6rem;
+  color: #94a3b8;
+  font-size: 0.78rem;
+}
+
+.mdd-hidden-back {
+  width: 72px;
+  aspect-ratio: 59 / 86;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.mdd-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.mdd-log-item {
+  font-size: 0.73rem;
+  line-height: 1.45;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  border-left: 3px solid #38bdf8;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mdd-log-item.kind-system {
+  border-left-color: #94a3b8;
+  color: #cbd5e1;
+}
+
+.mdd-log-item.kind-chain {
+  border-left-color: #c084fc;
+}
+
+.mdd-log-item.kind-battle {
+  border-left-color: #f43f5e;
+}
+
+.mdd-log-item.kind-interrupt {
+  border-left-color: #fbbf24;
+}
+
+.mdd-log-meta {
+  font-size: 0.63rem;
+  font-weight: 800;
+  color: #64748b;
+}
+
+/* 彈窗系統 (硬幣 / 選卡 / 選格 / 選攻守 / 連鎖 / 勝負結算) */
+.mdd-modal-backdrop {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3350;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(2, 6, 23, 0.78);
+  backdrop-filter: blur(4px);
+}
+
+.mdd-modal-backdrop.active {
+  display: flex;
+}
+
+.mdd-modal-backdrop.is-vs-loading-screen {
+  background: radial-gradient(circle at 50% 40%, #10244a 0%, #070e1f 58%, #03060f 100%);
+  backdrop-filter: none;
+  padding: 1.2rem;
+}
+
+/* Master Duel 滿版 VS 對戰進場 Loading 頁面 */
+.mdd-vs-loading {
+  width: 100%;
+  max-width: 880px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.35rem;
+}
+
+.mdd-vs-header-tag {
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+}
+
+.mdd-vs-stage {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+}
+
+.mdd-vs-fighter {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 1rem 1.1rem;
+  border-radius: 14px;
+  background: rgba(10, 18, 36, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+}
+
+.mdd-vs-fighter.is-self {
+  background: linear-gradient(135deg, rgba(12, 74, 110, 0.36) 0%, rgba(10, 18, 36, 0.9) 70%);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.mdd-vs-fighter.is-ai {
+  flex-direction: row-reverse;
+  text-align: right;
+  background: linear-gradient(225deg, rgba(136, 19, 55, 0.36) 0%, rgba(10, 18, 36, 0.9) 70%);
+  border-color: rgba(244, 63, 94, 0.48);
+}
+
+.mdd-vs-cover {
+  width: 66px;
+  aspect-ratio: 59 / 86;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.75);
+  flex-shrink: 0;
+  background: #0f172a;
+}
+
+.mdd-vs-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.mdd-vs-role {
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #38bdf8;
+}
+
+.mdd-vs-fighter.is-ai .mdd-vs-role {
+  color: #fb7185;
+}
+
+.mdd-vs-name {
+  font-size: 1.12rem;
+  font-weight: 900;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mdd-vs-deck {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mdd-vs-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.mdd-vs-fighter.is-ai .mdd-vs-pills {
+  justify-content: flex-end;
+}
+
+.mdd-vs-pill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 0.67rem;
+  font-weight: 800;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #bae6fd;
+}
+
+.mdd-vs-fighter.is-ai .mdd-vs-pill {
+  color: #fecdd3;
+}
+
+.mdd-vs-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mdd-vs-letters {
+  font-size: 2.05rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fde047;
+  text-shadow: 0 0 18px rgba(250, 204, 21, 0.65);
+}
+
+.mdd-vs-console {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.mdd-vs-bar-track {
+  width: 100%;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  overflow: hidden;
+}
+
+.mdd-vs-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7 0%, #38bdf8 52%, #34d399 100%);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.65);
+  transition: width 0.16s ease;
+}
+
+.mdd-vs-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+}
+
+.mdd-vs-file {
+  color: #e2e8f0;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mdd-vs-numbers {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.mdd-vs-cnt {
+  font-size: 0.74rem;
+  color: #94a3b8;
+  font-family: Consolas, monospace;
+}
+
+.mdd-vs-pct {
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: #38bdf8;
+}
+
+.mdd-vs-tip {
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 0.73rem;
+  color: #94a3b8;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .mdd-vs-stage {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+  }
+  .mdd-vs-center {
+    width: 60px;
+    height: 60px;
+  }
+  .mdd-vs-fighter.is-ai {
+    flex-direction: row;
+    text-align: left;
+  }
+  .mdd-vs-fighter.is-ai .mdd-vs-pills {
+    justify-content: flex-start;
+  }
+}
+
+.mdd-modal {
+  width: 100%;
+  max-width: 660px;
+  max-height: 86vh;
+  background: #0d1629;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mdd-modal-sm {
+  max-width: 440px;
+}
+
+.mdd-modal-head {
+  padding: 0.75rem 1rem;
+  background: rgba(15, 23, 42, 0.95);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.88rem;
+  color: #f8fafc;
+}
+
+.mdd-modal-body {
+  padding: 0.9rem 1rem;
+  overflow-y: auto;
+}
+
+.mdd-modal-foot {
+  padding: 0.65rem 1rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.mdd-close-x {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.mdd-empty-note {
+  padding: 1.5rem 0.5rem;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 0.8rem;
+}
+
+/* 開局擲硬幣 */
+.mdd-coin-modal {
+  max-width: 460px;
+}
+
+.mdd-coin-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.9rem;
+  padding: 1.4rem 1.2rem;
+}
+
+.mdd-coin-circle {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  font-weight: 900;
+  box-shadow: 0 0 28px rgba(251, 191, 36, 0.55);
+}
+
+.mdd-coin-circle.coin-win {
+  background: radial-gradient(circle at 35% 35%, #fef08a, #eab308 60%, #a16207);
+  border: 3px solid #fef9c3;
+  color: #422006;
+}
+
+.mdd-coin-circle.coin-lose {
+  background: radial-gradient(circle at 35% 35%, #e2e8f0, #64748b 65%, #334155);
+  border: 3px solid #cbd5e1;
+  color: #0f172a;
+}
+
+.mdd-coin-msg {
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: #e2e8f0;
+}
+
+.mdd-coin-btns {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* 選格子戰術圖 */
+.mdd-slot-pick-map {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  max-width: 460px;
+  margin: 0 auto;
+}
+
+.mdd-slot-pick-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.mdd-slot-pick {
+  position: relative;
+  aspect-ratio: 59 / 76;
+  border-radius: 8px;
+  border: 1.5px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.7);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.mdd-slot-pick.is-ok {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.16);
+}
+
+.mdd-slot-pick.is-ok:hover {
+  border-color: #fbbf24;
+  background: rgba(14, 165, 233, 0.3);
+  transform: translateY(-2px);
+}
+
+.mdd-slot-pick.is-off {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.mdd-slot-occ-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.45;
+}
+
+.mdd-slot-occ-img.is-freeing {
+  opacity: 0.22;
+}
+
+.mdd-slot-pick-lbl {
+  position: relative;
+  z-index: 2;
+  font-size: 0.74rem;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.85);
+  color: #f8fafc;
+}
+
+.mdd-slot-badge {
+  position: relative;
+  z-index: 2;
+  font-size: 0.6rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.mdd-slot-badge.b-free {
+  background: rgba(245, 158, 11, 0.3);
+  border: 1px solid #fbbf24;
+  color: #fef3c7;
+}
+
+.mdd-slot-badge.b-lnk {
+  background: rgba(16, 185, 129, 0.3);
+  border: 1px solid #34d399;
+  color: #d1fae5;
+}
+
+/* 直立攻擊 vs 橫置守備 */
+.mdd-pos-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 200px));
+  justify-content: center;
+  gap: 1rem;
+}
+
+.mdd-pos-btn {
+  padding: 0.8rem 0.6rem;
+  border-radius: 10px;
+  border: 1.5px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.88);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+}
+
+.mdd-pos-btn:hover {
+  border-color: #fbbf24;
+  background: rgba(14, 165, 233, 0.18);
+  transform: translateY(-2px);
+}
+
+.mdd-pos-stage {
+  width: 118px;
+  height: 118px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mdd-pos-card {
+  width: 78px;
+  height: 114px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1.5px solid rgba(226, 232, 240, 0.55);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.7);
+}
+
+.mdd-pos-card.is-horiz {
+  transform: rotate(-90deg);
+}
+
+.mdd-pos-stat {
+  font-size: 0.73rem;
+  font-weight: 800;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.mdd-pos-stat.s-atk {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+}
+
+.mdd-pos-stat.s-def {
+  background: rgba(14, 165, 233, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+}
+
+/* 選卡網格 */
+.mdd-zone-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+  gap: 0.6rem;
+}
+
+.mdd-zone-tile {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  border-radius: 8px;
+  padding: 0.42rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+
+.mdd-zone-tile:hover {
+  border-color: #38bdf8;
+}
+
+.mdd-zone-tile.is-playable {
+  border-color: #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.35);
+}
+
+.mdd-zone-tile.is-selected-pick {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+}
+
+.mdd-zone-thumb {
+  position: relative;
+  aspect-ratio: 59 / 86;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.mdd-pick-order {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #059669;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 900;
+}
+
+.mdd-zone-name {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+.mdd-pick-count {
+  font-size: 0.75rem;
+  color: #7dd3fc;
+  font-weight: 800;
+}
+
+.mdd-bullet-choice {
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.85);
+  color: #f1f5f9;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.mdd-bullet-choice:hover {
+  border-color: #fbbf24;
+  background: rgba(14, 165, 233, 0.18);
+}
+
+.mdd-confirm-text,
+.mdd-chain-alert {
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: #f1f5f9;
+  margin-bottom: 0.6rem;
+}
+
+.mdd-chain-alert {
+  padding: 0.5rem 0.7rem;
+  border-radius: 7px;
+  background: rgba(168, 85, 247, 0.18);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  color: #f3e8ff;
+}
+
+/* VICTORY / DEFEAT 勝負結算大橫幅 */
+.mdd-result-modal {
+  max-width: 440px;
+  padding: 1.8rem 1.4rem;
+  align-items: center;
+  text-align: center;
+  gap: 0.9rem;
+}
+
+.mdd-result-modal.is-victory {
+  border-color: #fbbf24;
+  box-shadow: 0 0 45px rgba(251, 191, 36, 0.45);
+}
+
+.mdd-result-modal.is-defeat {
+  border-color: #f43f5e;
+  box-shadow: 0 0 45px rgba(244, 63, 94, 0.4);
+}
+
+.mdd-result-banner {
+  font-size: 2.3rem;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+.mdd-result-modal.is-victory .mdd-result-banner {
+  color: #fde047;
+  text-shadow: 0 0 22px rgba(250, 204, 21, 0.75);
+}
+
+.mdd-result-modal.is-defeat .mdd-result-banner {
+  color: #fb7185;
+  text-shadow: 0 0 22px rgba(244, 63, 94, 0.75);
+}
+
+.mdd-result-sub {
+  font-size: 0.9rem;
+  color: #e2e8f0;
+}
+
+.mdd-result-actions {
+  display: flex;
+  gap: 0.65rem;
+  margin-top: 0.4rem;
+}
+
+/* 響應式行動版 */
+@media (max-width: 1024px) {
+  .mdd-mobile-side-btn {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .mdd-main {
+    grid-template-columns: 1fr;
+  }
+
+  .mdd-sidebar {
+    position: fixed;
+    top: 44px;
+    right: 0;
+    bottom: 0;
+    width: min(320px, 88vw);
+    z-index: 3300;
+    transform: translateX(100%);
+    transition: transform 0.2s ease;
+  }
+
+  .mdd-sidebar.mobile-open {
+    transform: translateX(0);
+  }
+}
+
+/* ================= ygopro-core.wasm 與線上 Lua 載入進度 / 提示補充樣式 ================= */
+.mdd-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+
+.mdd-loading-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.4rem 0.2rem;
+}
+
+.mdd-loading-title {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #e0f2fe;
+}
+
+.mdd-loading-bar {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  overflow: hidden;
+}
+
+.mdd-loading-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #34d399);
+  transition: width 0.18s ease;
+}
+
+.mdd-loading-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.74rem;
+  color: #94a3b8;
+  font-family: Consolas, monospace;
+}
+
+.mdd-server-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.83rem;
+  line-height: 1.6;
+  color: #e2e8f0;
+}
+
+.mdd-guide-step {
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.mdd-guide-step strong {
+  color: #7dd3fc;
+}
+
+.mdd-code-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #fde68a;
+  font-family: Consolas, monospace;
+  font-size: 0.77rem;
+}
+
+.mdd-pos-choices.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 180px));
+}
+
+.mdd-pos-choices.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 150px));
+}
+
+.mdd-stat-bar.stat-boosted {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.6);
+}
+
+.mdd-stat-bar.stat-reduced {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.6);
+}
+
+.mdd-pile-action-dot {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 4;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 0.58rem;
+  font-weight: 900;
+  background: #f59e0b;
+  color: #0f172a;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.mdd-slot-section-lbl {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: #94a3b8;
+  text-align: center;
+  margin-top: 0.25rem;
+}
+
+.mdd-announce-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 0.75rem;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 0.84rem;
+  margin-bottom: 0.65rem;
+}
+

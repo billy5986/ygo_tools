@@ -273,17 +273,137 @@
   color: #ffffff;
 }
 
-/* 戰況動態橫幅 */
+/* 戰況動態橫幅與即時動作特寫卡 */
 .mdd-banner-strip {
-  min-height: 24px;
+  min-height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  font-size: 0.76rem;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  font-size: 0.78rem;
   font-weight: 800;
   color: #fde68a;
   flex-shrink: 0;
+}
+
+.mdd-spotlight-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 3px 12px 3px 6px;
+  border-radius: 9px;
+  background: rgba(13, 23, 45, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
+  animation: mddSpotPop 0.2s ease-out;
+}
+
+.mdd-spotlight-bar.is-opp-spot {
+  border-color: rgba(244, 63, 94, 0.65);
+  background: linear-gradient(90deg, rgba(88, 18, 42, 0.68), rgba(13, 23, 45, 0.95));
+}
+
+.mdd-spotlight-bar.is-chain-spot {
+  border-color: rgba(192, 132, 252, 0.75);
+  background: linear-gradient(90deg, rgba(76, 29, 149, 0.65), rgba(13, 23, 45, 0.95));
+}
+
+@keyframes mddSpotPop {
+  from {
+    opacity: 0.35;
+    transform: translateY(-4px) scale(0.97);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.mdd-spot-thumb {
+  width: 24px;
+  height: 34px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  flex-shrink: 0;
+}
+
+.mdd-spot-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  background: rgba(14, 165, 233, 0.25);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+}
+
+.mdd-spotlight-bar.is-opp-spot .mdd-spot-badge {
+  background: rgba(244, 63, 94, 0.25);
+  border-color: rgba(251, 113, 133, 0.6);
+  color: #ffe4e6;
+}
+
+.mdd-spotlight-bar.is-chain-spot .mdd-spot-badge {
+  background: rgba(168, 85, 247, 0.3);
+  border-color: rgba(192, 132, 252, 0.7);
+  color: #f3e8ff;
+}
+
+.mdd-spot-title {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.mdd-chain-stack-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  margin-bottom: 0.75rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(192, 132, 252, 0.35);
+}
+
+.mdd-chain-stack-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: #e2e8f0;
+}
+
+.mdd-chain-cl-tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  background: rgba(168, 85, 247, 0.28);
+  border: 1px solid #c084fc;
+  color: #f3e8ff;
+  flex-shrink: 0;
+}
+
+.mdd-chain-who-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.mdd-chain-who-tag.who-self {
+  background: rgba(14, 165, 233, 0.22);
+  color: #7dd3fc;
+}
+
+.mdd-chain-who-tag.who-opp {
+  background: rgba(244, 63, 94, 0.24);
+  color: #fda4af;
 }
 
 .mdd-chain-pill {
@@ -398,91 +518,183 @@
   z-index: 4;
 }
 
-/* 中央回合與階段 HUD (位於 EMZ1 與 EMZ2 之間) */
+/* 中央回合與階段徽章 (位於 EMZ1 與 EMZ2 之間：直式三行精簡設計，永不裁切！) */
 .mdd-center-hud {
+  position: relative;
   grid-column: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 2px 3px;
+  padding: 4px 3px;
   border-radius: 8px;
-  background: rgba(9, 15, 30, 0.92);
-  border: 1px solid rgba(56, 189, 248, 0.38);
-  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, rgba(14, 48, 86, 0.85), rgba(9, 15, 30, 0.96));
+  border: 1.5px solid rgba(56, 189, 248, 0.48);
+  box-shadow: inset 0 0 14px rgba(14, 165, 233, 0.22);
+  overflow: visible;
 }
 
 .mdd-center-hud.turn-opp {
-  border-color: rgba(244, 63, 94, 0.48);
+  background: radial-gradient(circle at 50% 45%, rgba(92, 18, 42, 0.78), rgba(9, 15, 30, 0.96));
+  border-color: rgba(244, 63, 94, 0.55);
+  box-shadow: inset 0 0 14px rgba(244, 63, 94, 0.22);
 }
 
-.mdd-turn-badge {
+.mdd-center-hud.has-phase-act {
+  cursor: pointer;
+}
+
+.mdd-center-hud.has-phase-act:hover {
+  border-color: #fbbf24;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.35), inset 0 0 14px rgba(14, 165, 233, 0.32);
+}
+
+.mdd-emblem-turn {
   font-size: 0.58rem;
   font-weight: 900;
-  color: #bae6fd;
+  letter-spacing: 0.05em;
+  color: #7dd3fc;
+  line-height: 1.1;
+}
+
+.mdd-center-hud.turn-opp .mdd-emblem-turn {
+  color: #fda4af;
+}
+
+.mdd-emblem-phase {
+  font-size: 1.05rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  text-shadow: 0 0 10px rgba(56, 189, 248, 0.75);
+  line-height: 1.15;
+}
+
+.mdd-center-hud.turn-opp .mdd-emblem-phase {
+  text-shadow: 0 0 10px rgba(244, 63, 94, 0.75);
+}
+
+.mdd-emblem-who {
+  font-size: 0.56rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.22);
+  color: #e0f2fe;
+  line-height: 1.25;
   white-space: nowrap;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.mdd-center-hud.turn-opp .mdd-turn-badge {
-  color: #fecdd3;
+.mdd-center-hud.turn-opp .mdd-emblem-who {
+  background: rgba(244, 63, 94, 0.24);
+  color: #ffe4e6;
 }
 
-.mdd-phase-track {
+.mdd-center-phase-pop {
+  min-width: 138px;
+  z-index: 50;
+}
+
+/* 玩家下方寬敞階段控制台 (完整六階段進度條 + 切換按鈕) */
+.mdd-phase-console {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: nowrap;
-  gap: 1px;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  flex: 1;
 }
 
-.mdd-ph-dot {
-  font-size: 0.47rem;
-  font-weight: 800;
-  padding: 1px 2px;
-  border-radius: 2px;
+.mdd-phase-track-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 8px;
+  background: rgba(7, 12, 24, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.mdd-ph-step {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
   color: #64748b;
-  background: rgba(15, 23, 42, 0.8);
+  font-size: 0.7rem;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  cursor: default;
+  transition: all 0.15s ease;
 }
 
-.mdd-ph-dot.is-cur {
-  background: #0284c7;
+.mdd-ph-step.is-cur {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  border-color: #7dd3fc;
   color: #ffffff;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.45);
+}
+
+.mdd-ph-step.is-jumpable:not(:disabled) {
+  cursor: pointer;
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.65);
+}
+
+.mdd-ph-step.is-jumpable:not(:disabled):hover {
+  border-color: #fbbf24;
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.22);
 }
 
 .mdd-phase-btns {
   display: flex;
-  gap: 3px;
+  gap: 0.4rem;
   flex-wrap: wrap;
   justify-content: center;
 }
 
 .mdd-ph-act-btn {
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid #38bdf8;
-  background: rgba(2, 132, 199, 0.32);
+  height: 28px;
+  padding: 0 0.72rem;
+  border-radius: 6px;
+  border: 1.5px solid #38bdf8;
+  background: rgba(2, 132, 199, 0.34);
   color: #f0f9ff;
-  font-size: 0.6rem;
-  font-weight: 800;
+  font-size: 0.73rem;
+  font-weight: 900;
   cursor: pointer;
   white-space: nowrap;
+  transition: all 0.15s ease;
 }
 
-.mdd-ph-act-btn.btn-bp {
+.mdd-ph-act-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.15);
+}
+
+.mdd-ph-act-btn.btn-bp,
+.mdd-pop-btn.btn-bp {
   border-color: #f59e0b;
-  background: rgba(217, 119, 6, 0.34);
+  background: rgba(217, 119, 6, 0.38);
   color: #fef3c7;
 }
 
-.mdd-ph-act-btn.btn-ep {
+.mdd-ph-act-btn.btn-ep,
+.mdd-pop-btn.btn-ep {
   border-color: #f43f5e;
-  background: rgba(225, 29, 72, 0.32);
+  background: rgba(225, 29, 72, 0.36);
   color: #ffe4e6;
+}
+
+.mdd-self-right-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
 }
 
 /* 卡片實體、對手 180 度旋轉、橫置守備與 Master Duel 發光邊框 */
@@ -1168,14 +1380,17 @@
     grid-template-columns: 1fr;
     gap: 0.6rem;
   }
+
   .mdd-vs-center {
     width: 60px;
     height: 60px;
   }
+
   .mdd-vs-fighter.is-ai {
     flex-direction: row;
     text-align: left;
   }
+
   .mdd-vs-fighter.is-ai .mdd-vs-pills {
     justify-content: flex-start;
   }
@@ -1592,15 +1807,115 @@
   margin-top: 0.4rem;
 }
 
-/* 響應式行動版 */
+/* 墓地 / 除外 / 額外 分欄即時效果檢視器 & 誘發標籤 & 行動版全面優化 */
+.mdd-tag.tag-trig {
+  background: linear-gradient(135deg, #d97706, #f59e0b);
+  border: 1px solid #fef08a;
+  color: #0f172a;
+  font-weight: 900;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
+}
+
+.mdd-zone-modal-wide {
+  max-width: 900px;
+}
+
+.mdd-zone-inspector-body.has-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 0.9rem;
+  overflow: hidden;
+  padding: 0.85rem 1rem;
+  min-height: 360px;
+}
+
+.mdd-zone-list-pane {
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+
+.mdd-zone-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-height: 0;
+  padding: 0.7rem;
+  border-radius: 10px;
+  background: rgba(7, 13, 27, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+
+.mdd-zone-detail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.mdd-zone-detail-acts {
+  display: flex;
+  gap: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+}
+
+.mdd-zone-tile.is-active-inspect {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.18);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+/* 桌面版隱藏行動版專屬元素 */
+.mdd-mobile-peek-bar,
+.mdd-side-backdrop,
+.mdd-side-close,
+.mdd-pop-inspect-btn {
+  display: none;
+}
+
+.mdd-action-popover.pop-align-left {
+  left: 0;
+  transform: none;
+}
+
+.mdd-action-popover.pop-align-right {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+/* 響應式行動版 / 平板 (<= 1024px) */
 @media (max-width: 1024px) {
   .mdd-mobile-side-btn {
     display: inline-flex;
     align-items: center;
   }
 
+  .mdd-pop-inspect-btn {
+    display: block;
+    border-color: rgba(148, 163, 184, 0.38);
+    background: rgba(15, 23, 42, 0.9);
+    color: #bae6fd;
+  }
+
   .mdd-main {
     grid-template-columns: 1fr;
+  }
+
+  .mdd-side-backdrop.active {
+    display: block;
+    position: fixed;
+    top: 44px;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(2, 6, 23, 0.65);
+    backdrop-filter: blur(2px);
+    z-index: 3365;
   }
 
   .mdd-sidebar {
@@ -1608,14 +1923,319 @@
     top: 44px;
     right: 0;
     bottom: 0;
-    width: min(320px, 88vw);
-    z-index: 3300;
+    width: min(340px, 90vw);
+    z-index: 3370;
     transform: translateX(100%);
     transition: transform 0.2s ease;
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.8);
   }
 
   .mdd-sidebar.mobile-open {
     transform: translateX(0);
+  }
+
+  .mdd-side-tabs {
+    grid-template-columns: 1fr 1fr 40px;
+  }
+
+  .mdd-side-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    color: #cbd5e1;
+    font-size: 1rem;
+    cursor: pointer;
+  }
+
+  .mdd-mobile-peek-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.24rem 0.55rem;
+    border-radius: 8px;
+    background: rgba(10, 18, 36, 0.88);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    flex-shrink: 0;
+    min-height: 36px;
+  }
+
+  .mdd-peek-left {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .mdd-peek-thumb {
+    width: 22px;
+    height: 32px;
+    border-radius: 3px;
+    object-fit: cover;
+    border: 1px solid rgba(148, 163, 184, 0.4);
+    flex-shrink: 0;
+  }
+
+  .mdd-peek-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .mdd-peek-name {
+    font-size: 0.75rem;
+    color: #f8fafc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mdd-peek-sub {
+    font-size: 0.65rem;
+    color: #7dd3fc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mdd-peek-placeholder {
+    font-size: 0.7rem;
+    color: #94a3b8;
+  }
+
+  .mdd-topbar .mdd-deck-label {
+    display: none !important;
+  }
+}
+
+/* 手機直向模式精細排版 (<= 760px) */
+@media (max-width: 760px) {
+  .mdd-topbar {
+    height: 40px;
+    padding: 0 0.45rem;
+    gap: 0.25rem;
+  }
+
+  .mdd-topbar-left,
+  .mdd-topbar-right {
+    gap: 0.28rem;
+  }
+
+  .mdd-topbar .mdd-engine-badge,
+  .mdd-topbar .mdd-deck-label,
+  #mddBtnSoloMode {
+    display: none !important;
+  }
+
+  .mdd-topbar .mdd-btn {
+    height: 27px;
+    padding: 0 0.48rem;
+    font-size: 0.68rem;
+  }
+
+  .mdd-arena {
+    padding: 0.25rem 0.38rem 0.32rem;
+    gap: 0.22rem;
+  }
+
+  .mdd-player-hud {
+    flex-wrap: wrap;
+    gap: 0.32rem;
+    padding: 0.24rem 0.42rem;
+  }
+
+  .mdd-lp-card {
+    min-width: 0;
+    flex: 1 1 145px;
+    padding: 0.14rem 0.3rem;
+    gap: 0.4rem;
+  }
+
+  .mdd-avatar {
+    width: 26px;
+    height: 26px;
+    font-size: 0.58rem;
+  }
+
+  .mdd-pname {
+    font-size: 0.72rem;
+  }
+
+  .mdd-lp-num {
+    font-size: 0.82rem;
+  }
+
+  .mdd-opp-hand-strip {
+    min-height: 28px;
+    gap: 2px;
+    flex: 0 1 auto;
+  }
+
+  .mdd-opp-hand-card {
+    width: 20px;
+    height: 28px;
+  }
+
+  .mdd-mini-pile-btn {
+    height: 23px;
+    padding: 0 0.38rem;
+    font-size: 0.64rem;
+  }
+
+  .mdd-banner-strip {
+    min-height: 30px;
+    font-size: 0.7rem;
+  }
+
+  .mdd-spot-title {
+    font-size: 0.72rem;
+  }
+
+  .mdd-board {
+    gap: 3px;
+    padding: 4px;
+    max-height: 385px;
+  }
+
+  .mdd-cell-lbl {
+    font-size: 0.48rem;
+  }
+
+  .mdd-pile-cnt {
+    font-size: 0.55rem;
+    padding: 0 4px;
+    bottom: 2px;
+    right: 2px;
+  }
+
+  .mdd-stat-bar {
+    font-size: 0.46rem;
+    padding: 0 2px;
+  }
+
+  .mdd-tag {
+    font-size: 0.48rem;
+    padding: 0 3px;
+  }
+
+  .mdd-emblem-turn {
+    font-size: 0.46rem;
+  }
+
+  .mdd-emblem-phase {
+    font-size: 0.82rem;
+  }
+
+  .mdd-emblem-who {
+    font-size: 0.45rem;
+    padding: 0 3px;
+  }
+
+  /* 防止最左列與最右列格子彈出選單超出手機螢幕 */
+  .mdd-board>.mdd-cell:nth-child(7n + 1) .mdd-action-popover,
+  .mdd-board>.mdd-cell:nth-child(7n + 2) .mdd-action-popover {
+    left: 0;
+    transform: none;
+  }
+
+  .mdd-board>.mdd-cell:nth-child(7n) .mdd-action-popover,
+  .mdd-board>.mdd-cell:nth-child(7n - 1) .mdd-action-popover {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+
+  .mdd-hud-self .mdd-phase-console {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 0.3rem;
+    padding-top: 2px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+  }
+
+  .mdd-phase-track-bar {
+    gap: 1px;
+    padding: 2px 3px;
+  }
+
+  .mdd-ph-step {
+    height: 22px;
+    padding: 0 5px;
+    font-size: 0.62rem;
+  }
+
+  .mdd-ph-act-btn {
+    height: 24px;
+    padding: 0 0.5rem;
+    font-size: 0.66rem;
+  }
+
+  .mdd-ns-pill {
+    font-size: 0.63rem;
+    padding: 2px 6px;
+  }
+
+  .mdd-chain-btn {
+    height: 25px;
+    padding: 0 0.58rem;
+    font-size: 0.66rem;
+  }
+
+  .mdd-hand-bar {
+    height: 76px;
+    gap: 0.32rem;
+    padding: 0.15rem 0.35rem;
+  }
+
+  .mdd-hand-card-wrap {
+    height: 68px;
+  }
+
+  .mdd-hand-card {
+    width: 47px;
+    height: 68px;
+  }
+
+  .mdd-modal-backdrop,
+  .mdd-side-backdrop.active,
+  .mdd-sidebar {
+    top: 40px;
+  }
+
+  .mdd-modal-backdrop {
+    padding: 0.5rem;
+  }
+
+  .mdd-modal {
+    max-height: 89vh;
+  }
+
+  /* 手機版墓地 / 除外分欄改為上下彈性雙區：上方選卡依張數自適應高度、下方完整顯示卡片效果！ */
+  .mdd-zone-inspector-body.has-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.65rem;
+    min-height: 0;
+  }
+
+  .mdd-zone-list-pane {
+    flex: 0 0 auto;
+    max-height: 33vh;
+  }
+
+  .mdd-zone-detail-pane {
+    flex: 1 1 auto;
+    min-height: 210px;
+  }
+
+  .mdd-zone-grid {
+    grid-template-columns: repeat(auto-fill, minmax(82px, 1fr));
+    gap: 0.45rem;
   }
 }
 
@@ -1756,3 +2376,360 @@
   margin-bottom: 0.65rem;
 }
 
+/* ================= 連鎖再確認看效果視窗、卡片選項原文與持續效果提示 ================= */
+.mdd-chain-confirm-modal {
+  max-width: 620px;
+}
+
+.mdd-chain-confirm-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  padding: 0.58rem 0.75rem;
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #e0f2fe;
+}
+
+.mdd-clause-highlight {
+  margin-top: 0.15rem;
+  padding: 0.42rem 0.6rem;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.14);
+  border-left: 3px solid #fbbf24;
+  color: #fef3c7;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.mdd-chain-confirm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  max-height: 44vh;
+  overflow-y: auto;
+  padding: 0.65rem;
+  border-radius: 9px;
+  background: rgba(7, 13, 27, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.mdd-chain-stack-row.is-clickable-row {
+  cursor: pointer;
+  padding: 3px 6px;
+  border-radius: 6px;
+  transition: background 0.14s ease;
+}
+
+.mdd-chain-stack-row.is-clickable-row:hover,
+.mdd-chain-stack-row.is-inspecting {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.mdd-stack-peek-hint {
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+  flex-shrink: 0;
+}
+
+.mdd-stack-preview-pane {
+  margin-top: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(7, 13, 27, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.mdd-opt-card-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.mdd-opt-card-img {
+  width: 38px;
+  aspect-ratio: 59 / 86;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  flex-shrink: 0;
+}
+
+.mdd-opt-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mdd-opt-card-info strong {
+  font-size: 0.83rem;
+  color: #f8fafc;
+}
+
+.mdd-opt-card-info span {
+  font-size: 0.72rem;
+  color: #93c5fd;
+}
+
+.mdd-lingering-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+/* ================= 檢視場地模式、選卡視窗看效果按鈕與圖層優先序 ================= */
+#mddZoneModal.mdd-modal-backdrop {
+  z-index: 3360;
+}
+
+.mdd-modal-head {
+  gap: 0.6rem;
+}
+
+.mdd-modal-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.mdd-peek-field-btn {
+  height: 26px;
+  padding: 0 0.58rem;
+  font-size: 0.72rem;
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(14, 165, 233, 0.18);
+  color: #bae6fd;
+  flex-shrink: 0;
+}
+
+.mdd-peek-field-btn:hover {
+  border-color: #fbbf24;
+  background: rgba(14, 165, 233, 0.34);
+  color: #ffffff;
+}
+
+.mdd-modal-backdrop.is-field-peek {
+  background: transparent;
+  backdrop-filter: none;
+  pointer-events: none;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 0.8rem 98px;
+  z-index: 3280;
+}
+
+.mdd-field-peek-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.52rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(7, 13, 27, 0.96);
+  border: 1.5px solid #fbbf24;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.85), 0 0 16px rgba(251, 191, 36, 0.35);
+  color: #fef3c7;
+  font-size: 0.78rem;
+  font-weight: 800;
+  max-width: min(740px, 95vw);
+}
+
+.mdd-tile-effect-btn {
+  width: 100%;
+  height: 23px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  background: rgba(14, 165, 233, 0.16);
+  color: #bae6fd;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mdd-tile-effect-btn:hover,
+.mdd-tile-effect-btn.is-open {
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.24);
+  color: #fef3c7;
+}
+
+.mdd-mobile-peek-bar {
+  cursor: pointer;
+}
+
+@media (min-width: 1025px) {
+  #mddPromptModal.mdd-modal-backdrop:not(.is-vs-loading-screen) {
+    right: 310px;
+  }
+}
+
+@media (max-width: 760px) {
+  .mdd-modal-backdrop.is-field-peek {
+    padding: 0 0.5rem 84px;
+  }
+
+  .mdd-field-peek-bar {
+    border-radius: 12px;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.72rem;
+    gap: 0.5rem;
+  }
+}
+
+/* ================= P2P 線上房間對戰與即時觀戰徽章樣式 ================= */
+.mdd-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.mdd-role-badge.is-p2p-duel {
+  background: rgba(14, 165, 233, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.mdd-role-badge.is-spectator {
+  background: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.6);
+  color: #f3e8ff;
+}
+
+.mdd-btn-danger {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fecdd3;
+}
+
+.mdd-btn-danger:hover {
+  background: rgba(225, 29, 72, 0.36);
+  border-color: #fb7185;
+  color: #ffffff;
+}
+
+.mdd-waiting-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 0.74rem;
+  font-weight: 800;
+  animation: mddPulseWait 1.6s ease-in-out infinite;
+}
+
+.mdd-spectator-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.2);
+  border: 1px solid rgba(192, 132, 252, 0.5);
+  color: #e9d5ff;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+@keyframes mddPulseWait {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+/* ================= P2P 線上房間對戰與即時觀戰徽章樣式 ================= */
+.mdd-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.mdd-role-badge.is-p2p-duel {
+  background: rgba(14, 165, 233, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.mdd-role-badge.is-spectator {
+  background: rgba(168, 85, 247, 0.24);
+  border: 1px solid rgba(192, 132, 252, 0.6);
+  color: #f3e8ff;
+}
+
+.mdd-btn-danger {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fecdd3;
+}
+
+.mdd-btn-danger:hover {
+  background: rgba(225, 29, 72, 0.36);
+  border-color: #fb7185;
+  color: #ffffff;
+}
+
+.mdd-waiting-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  font-size: 0.74rem;
+  font-weight: 800;
+  animation: mddPulseWait 1.6s ease-in-out infinite;
+}
+
+.mdd-spectator-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.2);
+  border: 1px solid rgba(192, 132, 252, 0.5);
+  color: #e9d5ff;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+@keyframes mddPulseWait {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}

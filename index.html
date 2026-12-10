@@ -16,10 +16,8 @@
   <meta name="twitter:title" content="YGO小工具">
   <meta name="twitter:description" content="遊戲王中英卡名、效果檢索與組牌工具">
 
-  <!-- 引入 OpenCC (簡體/繁體中文台灣用語即時轉換) -->
-  <script src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/full.js"></script>
-  <!-- 引入 Tesseract.js 純前端 OCR 引擎 (defer 非阻塞載入，讓首屏 Loading 畫面瞬間呈現) -->
-  <script defer src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <!-- 引入 OpenCC (簡體/繁體中文台灣用語即時轉換，async 非阻塞載入，首屏零卡頓) -->
+  <script async src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/full.js"></script>
 
   <style id="ygoBootLoaderStyle">
     .ygo-boot-loader {
@@ -39,10 +37,12 @@
       opacity: 1;
       transition: opacity 0.36s ease;
     }
+
     .ygo-boot-loader.is-hiding {
       opacity: 0;
       pointer-events: none;
     }
+
     .ygo-boot-card {
       width: 100%;
       max-width: 560px;
@@ -52,6 +52,7 @@
       text-align: center;
       gap: 0.75rem;
     }
+
     .ygo-boot-title {
       margin: 0;
       font-size: 1.8rem;
@@ -59,6 +60,7 @@
       letter-spacing: 0.1em;
       color: #f8fafc;
     }
+
     .ygo-boot-intro {
       margin: 0 0 0.45rem;
       font-size: 0.85rem;
@@ -67,6 +69,7 @@
       color: #94a3b8;
       letter-spacing: 0.03em;
     }
+
     .ygo-boot-bar-track {
       width: 100%;
       max-width: 380px;
@@ -76,6 +79,7 @@
       border: 1px solid rgba(56, 189, 248, 0.32);
       overflow: hidden;
     }
+
     .ygo-boot-bar-fill {
       width: 8%;
       height: 100%;
@@ -89,6 +93,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="simulator.css">
   <link rel="stylesheet" href="md_duel.css">
+  <link rel="stylesheet" href="duel_room.css">
 </head>
 
 <body>
@@ -112,7 +117,7 @@
           var introEl = document.getElementById('appLoadingIntro');
           if (introEl) introEl.textContent = '支持繁简中英日卡片效果检索、镜头扫卡识别、卡组构筑与线上全自动对战演牌';
         }
-      } catch (e) {}
+      } catch (e) { }
       window.__ygoBootProgress = function (pct) {
         var bar = document.getElementById('appLoadingBarFill');
         if (bar) bar.style.width = pct + '%';
@@ -185,7 +190,12 @@
           <span id="langBtnText">繁中</span>
         </button>
 
+        <button id="btnOpenDuelRoom" class="btn-duel-room" title="開啟線上對戰房間（自訂玩家名稱 / 建立或加入房間 / 觀戰）">
+          <span id="navDuelRoomLabel" data-i18n-tw="對戰房間" data-i18n-cn="对战房间">對戰房間</span>
+        </button>
+
         <button id="btnDeckTray" class="btn-deck-tray" title="開啟牌組面板">
+          <img id="navDeckCoverThumb" class="nav-deck-cover-thumb" src="" alt="" style="display:none;">
           <span id="navDeckTrayLabel"><span>牌組</span></span>
           <span id="deckTotalBadge" class="deck-count-badge" style="display: none;">0</span>
         </button>
@@ -494,6 +504,23 @@
       </button>
     </div>
 
+    <!-- 玩家自訂名稱與自選牌組代表卡圖示設定列 -->
+    <div class="deck-profile-cover-bar" id="deckProfileCoverBar">
+      <div class="deck-cover-card-box" id="btnOpenDeckCoverModal" title="點擊從此牌組自選一張卡作為牌組圖示">
+        <div class="deck-cover-thumb-wrap" id="deckCoverThumbWrap"></div>
+        <div class="deck-cover-meta">
+          <span class="deck-cover-lbl" data-i18n-tw="牌組代表圖示" data-i18n-cn="牌组代表图示">牌組代表圖示</span>
+          <strong class="deck-cover-name" id="deckCoverCardName">自動選取</strong>
+          <span class="deck-cover-action" data-i18n-tw="點擊自選牌組卡片" data-i18n-cn="点击自选牌组卡片">點擊自選牌組卡片</span>
+        </div>
+      </div>
+      <div class="deck-player-name-box">
+        <label for="drawerPlayerNameInput" class="deck-player-lbl" data-i18n-tw="玩家名稱" data-i18n-cn="玩家名称">玩家名稱</label>
+        <input type="text" id="drawerPlayerNameInput" class="deck-player-input" maxlength="18" placeholder="輸入決鬥者名稱..."
+          autocomplete="off">
+      </div>
+    </div>
+
     <div class="deck-side-swap-banner" id="deckSideSwapBanner" style="display: none;"></div>
 
     <div class="drawer-content">
@@ -514,10 +541,16 @@
     </div>
 
     <div class="drawer-footer">
-      <button class="action-btn btn-start-simulator" id="btnStartSimulator" title="使用當前牌組進入 Master Duel 全自動電腦對戰" data-i18n-tw="開始對戰"
-        data-i18n-cn="开始对战">
-        開始對戰
-      </button>
+      <div class="deck-battle-entry-btns">
+        <button class="action-btn btn-start-simulator" id="btnStartSimulator" title="使用當前牌組與電腦對戰" data-i18n-tw="電腦對戰"
+          data-i18n-cn="电脑对战">
+          電腦對戰
+        </button>
+        <button class="action-btn btn-start-room" id="btnOpenRoomFromDrawer" title="開啟線上對戰房間（支援多人對戰與觀戰）"
+          data-i18n-tw="對戰房間" data-i18n-cn="对战房间">
+          對戰房間
+        </button>
+      </div>
       <div class="deck-export-btns">
         <button class="action-btn" id="btnImportYdk" title="匯入現有 .ydk 牌組檔案或純文字清單">
           📥 匯入 .ydk 牌組
@@ -715,28 +748,32 @@
     </div>
   </div>
 
+  <!-- 自選牌組代表卡圖示 Modal -->
+  <div class="deck-modal-overlay" id="deckCoverPickerModal">
+    <div class="deck-modal-dialog deck-cover-picker-dialog">
+      <div class="deck-modal-header">
+        <h3 id="deckCoverPickerTitle" data-i18n-tw="選擇牌組代表卡圖示" data-i18n-cn="选择牌组代表卡图示">選擇牌組代表卡圖示</h3>
+        <button class="deck-modal-close" id="btnCloseDeckCoverModal">✕</button>
+      </div>
+      <div class="deck-modal-body" id="deckCoverPickerBody"></div>
+    </div>
+  </div>
+
   <!-- ================= 單人演牌場全螢幕工作區 (Solo Combo Simulator) ================= -->
   <div id="comboSimulatorRoot" class="sim-overlay" aria-hidden="true"></div>
-  <!-- ================= Master Duel 全自動雙人對戰工作區 (VS 電腦(自己)) ================= -->
+  <!-- ================= 全自動雙人對戰工作區 (VS 電腦 / 線上房間對戰 / 即時觀戰) ================= -->
   <div id="mdDuelRoot" class="mdd-overlay" aria-hidden="true"></div>
+  <!-- ================= 線上多人對戰房間與觀戰大廳 ================= -->
+  <div id="duelRoomRoot" class="droom-overlay" aria-hidden="true"></div>
 
-  <!-- 全量繁簡雙向字詞對照庫 (2500+ 字，保證離線與任何新卡皆能 100% 雙向精準轉換) -->
-  <script>window.__ygoBootProgress && window.__ygoBootProgress(16, '正在載入繁簡雙向字詞對照庫...', '正在加载繁简双向字词对照库...', 0);</script>
-  <script src="s2t_dict.js"></script>
-  <!-- 引入預載熱門泛用卡資料 (確保開箱立即可用、離線可用) -->
-  <script>window.__ygoBootProgress && window.__ygoBootProgress(36, '正在載入 14,400+ 張全量卡片資料庫...', '正在加载 14,400+ 张全量卡片数据库...', 1);</script>
-  <script src="preset_cards.js"></script>
-  <!-- 引入全量連結怪獸資料庫 (470+ 張全收錄，確保八向箭頭標記過濾 100% 完整無遺漏) -->
-  <script>window.__ygoBootProgress && window.__ygoBootProgress(72, '正在載入連結怪獸八向箭頭資料庫...', '正在加载连接怪兽八向箭头数据库...', 1);</script>
-  <script src="link_cards.js"></script>
-  <!-- 核心應用程式腳本 -->
-  <script>window.__ygoBootProgress && window.__ygoBootProgress(85, '正在初始化檢索引擎與本地牌組...', '正在初始化检索引擎与本地卡组...', 2);</script>
-  <script src="app.js"></script>
-  <!-- 單人演牌引擎 & PSCT 語意核心 -->
-  <script>window.__ygoBootProgress && window.__ygoBootProgress(94, '正在掛載演牌沙盒與 ygopro-core 對戰核心...', '正在挂载演牌沙盒与 ygopro-core 对战核心...', 3);</script>
-  <script src="simulator.js"></script>
-  <!-- Master Duel 全自動雙人對戰引擎 (玩家 vs 電腦(自己)) -->
-  <script src="md_duel.js"></script>
+  <!-- 全數採用 defer 非阻塞依序載入：讓 GitHub Pages 首屏瞬間呈現進度畫面，主執行緒零卡頓 -->
+  <script defer src="s2t_dict.js"></script>
+  <script defer src="preset_cards.js"></script>
+  <script defer src="link_cards.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="simulator.js"></script>
+  <script defer src="md_duel.js"></script>
+  <script defer src="duel_room.js"></script>
 </body>
 
 </html>

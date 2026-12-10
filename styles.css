@@ -3963,3 +3963,335 @@ body {
     padding: 0.5rem 0.1rem;
   }
 }
+
+/* ================= 線上對戰房間按鈕、玩家自訂名稱與自選牌組代表卡圖示 ================= */
+.btn-duel-room {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  height: 36px;
+  padding: 0 0.85rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.28), rgba(180, 83, 9, 0.22));
+  color: #fef3c7;
+  font-size: 0.84rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.btn-duel-room:hover {
+  border-color: #fbbf24;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.42), rgba(217, 119, 6, 0.35));
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.35);
+}
+
+.nav-deck-cover-thumb {
+  width: 19px;
+  height: 27px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  margin-right: 4px;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.deck-profile-cover-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 0.55rem;
+  padding: 0.55rem 0.85rem;
+  background: rgba(10, 18, 34, 0.88);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.deck-cover-card-box {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.36rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  min-width: 0;
+}
+
+.deck-cover-card-box:hover {
+  border-color: #fbbf24;
+  background: rgba(30, 41, 59, 0.95);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.22);
+}
+
+.deck-cover-thumb-wrap {
+  width: 34px;
+  height: 49px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: #0b1222;
+  flex-shrink: 0;
+}
+
+.deck-cover-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.deck-cover-thumb-empty {
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle, #78350f 0%, #1c0a00 100%);
+}
+
+.deck-cover-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.deck-cover-lbl {
+  font-size: 0.66rem;
+  font-weight: 800;
+  color: #fbbf24;
+}
+
+.deck-cover-name {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.deck-cover-action {
+  font-size: 0.66rem;
+  color: #7dd3fc;
+}
+
+.deck-player-name-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  min-width: 0;
+}
+
+.deck-player-lbl {
+  font-size: 0.67rem;
+  font-weight: 800;
+  color: #93c5fd;
+}
+
+.deck-player-input {
+  width: 100%;
+  height: 27px;
+  padding: 0 0.45rem;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(7, 12, 24, 0.92);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.deck-player-input:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+
+.deck-cover-pin-btn {
+  height: 22px;
+  padding: 0 0.42rem;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.8);
+  color: #94a3b8;
+  font-size: 0.66rem;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.deck-cover-pin-btn:hover {
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+.deck-cover-pin-btn.is-cover {
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.25);
+  color: #fde68a;
+}
+
+.deck-item-row.is-cover-row {
+  border-color: rgba(251, 191, 36, 0.42);
+}
+
+.deck-battle-entry-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+.btn-start-room {
+  background: linear-gradient(135deg, #d97706, #b45309) !important;
+  border-color: #fbbf24 !important;
+  color: #ffffff !important;
+  font-weight: 800 !important;
+}
+
+.btn-start-room:hover {
+  filter: brightness(1.1);
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.42);
+}
+
+.popover-deck-cover-icon {
+  width: 20px;
+  height: 29px;
+  object-fit: cover;
+  border-radius: 3px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  flex-shrink: 0;
+}
+
+.popover-deck-cover-empty {
+  width: 20px;
+  height: 29px;
+  border-radius: 3px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  flex-shrink: 0;
+}
+
+.deck-cover-picker-dialog {
+  max-width: 680px;
+  width: 94vw;
+}
+
+.cover-picker-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+
+.cover-auto-reset-btn {
+  height: 28px;
+  padding: 0 0.65rem;
+  font-size: 0.74rem;
+}
+
+.cover-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 0.6rem;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.cover-picker-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.4rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.cover-picker-tile:hover {
+  border-color: #38bdf8;
+  transform: translateY(-2px);
+}
+
+.cover-picker-tile.is-active-cover {
+  border-color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.35);
+}
+
+.cover-picker-art {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 59 / 86;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.cover-picker-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-picker-ztag {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(2, 6, 23, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 0.6rem;
+  font-weight: 800;
+  color: #bae6fd;
+}
+
+.cover-picker-cur {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f59e0b;
+  color: #0f172a;
+  font-size: 0.6rem;
+  font-weight: 900;
+}
+
+.cover-picker-cname {
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+  text-align: center;
+}
+
+@media (max-width: 640px) {
+  .btn-duel-room {
+    height: 32px;
+    padding: 0 0.55rem;
+    font-size: 0.76rem;
+  }
+
+  .deck-profile-cover-bar {
+    grid-template-columns: 1fr;
+  }
+}

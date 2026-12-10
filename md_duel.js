@@ -93,20 +93,34 @@
   let duelState = null;
   let selectedInstId = null;
   let previewCardCode = 0;
+  let lastInspectedCode = 0;
+  let lastRenderedDetailKey = '';
   let activeSidebarTab = 'detail'; // 'detail' | 'log'
   let mobileSidebarOpen = false;
-  let aiDelayMs = 460;
+  let promptFieldPeekMode = false;
+  let speedPreset = 'normal'; // 'slow' | 'normal' | 'fast' | 'custom'
+  let aiDelayMs = 1250;
+  let eventBeatMs = 960;
   let pendingUiResolver = null;
   let currentPrompt = null;
   let floatingMenuInstId = null;
+  let centerPhaseMenuOpen = false;
   let zoneViewer = null;
 
-  // WASM 核心與線上 Lua 快取單例
+  // 線上房間多人連線與即時觀戰上下文
+  let activePerspectiveTeam = null; // null | 0 | 1 (房主在產生遠端對手視角資料時暫時切換)
+  let roomHostCtx = null; // 房主權威端上下文
+  let remoteGuestBridge = null; // 房客／觀戰端通訊橋接
+  let pendingRemotePrompt = null; // { promptId, clientId, team, resolve, reject }
+  let remotePromptSeq = 0;
+
+  // WASM 核心、BabelCDB 字段相容補丁與線上 Lua 快取單例
   let ocgMod = null;
   let ocgCore = null;
   let ocgHasJspi = false;
   let ocgVersion = [0, 0];
   let activeDuelHandle = null;
+  let edbPatch = null; // { overrides: { [id]: [setcode, alias] }, tokens: { [id]: [...] }, setcodeRemap: { [sc]: edbSc } }
 
   const luaMemoryCache = new Map([
     ['c0.lua', ''],
@@ -114,7 +128,8 @@
     ['unofficial_proc.lua', '']
   ]);
   const luaInflightMap = new Map();
-  const luaDescCache = new Map(); // code -> Map<idx, { tw, cn }>
+  const luaDescCache = new Map(); // code -> Map<idx, { tw, cn, sym?, isTrigger? }>
+  const luaCardTriggerInfo = new Map(); // code -> { hasTrigger: boolean, hasQuick: boolean }
   const tokenMetaCache = new Map(); // tokenCode -> { nameTw, nameCn, atk, def, level, race, attribute, setcodes }
   let exactNameCodeMap = null;
 
@@ -204,7 +219,22 @@
   }
 
   function getPlayerName(uiSide) {
-    return uiSide === 0 ? t('玩家', '玩家') : t('電腦(自己)', '电脑(自己)');
+    if (duelState && duelState.playerNames && duelState.playerNames[uiSide]) {
+      return duelState.playerNames[uiSide];
+    }
+    const app = getApp();
+    const myCustomName = (app && typeof app.getPlayerName === 'function') ? app.getPlayerName() : t('玩家', '玩家');
+    return uiSide === 0 ? myCustomName : t('電腦(自己)', '电脑(自己)');
+  }
+
+  function withPerspective(targetOcgTeam, fn) {
+    const prev = activePerspectiveTeam;
+    activePerspectiveTeam = Number(targetOcgTeam);
+    try {
+      return fn();
+    } finally {
+      activePerspectiveTeam = prev;
+    }
   }
 
   function shuffleArray(arr) {
@@ -385,11 +415,17 @@
     }
   }
 
-  // 從載入的 c<id>.lua 自動解析 aux.Stringid(id, idx) 對應的中文效果描述與衍生物數值！
+  // 從載入的 c<id>.lua 自動解析 aux.Stringid(id, idx) 對應的中文效果描述、誘發類型與衍生物數值！
   function registerLuaMetadataIfCard(cleanName, luaText) {
     const m = cleanName.match(/^c(\d+)\.lua$/i);
     if (!m || !luaText) return;
     const code = Number(m[1]);
+    if (!luaCardTriggerInfo.has(code)) {
+      luaCardTriggerInfo.set(code, {
+        hasTrigger: /EFFECT_TYPE_TRIGGER_[OF]|EFFECT_TYPE_FLIP|AddFlipSummon/i.test(luaText),
+        hasQuick: /EFFECT_TYPE_QUICK_[OF]/i.test(luaText)
+      });
+    }
     if (!luaDescCache.has(code)) {
       luaDescCache.set(code, buildCardStringIdMap(code, luaText));
     }
@@ -441,6 +477,86 @@
     return null;
   }
 
+  function extractBalancedCallBlocks(luaText, funcPattern) {
+    const blocks = [];
+    const re = new RegExp(funcPattern + '\\s*\\(', 'g');
+    let m;
+    while ((m = re.exec(luaText)) !== null) {
+      const openIdx = luaText.indexOf('(', m.index);
+      if (openIdx === -1) continue;
+      let depth = 1;
+      let pos = openIdx + 1;
+      while (pos < luaText.length && depth > 0) {
+        const ch = luaText[pos];
+        if (ch === '(') depth++;
+        else if (ch === ')') depth--;
+        pos++;
+      }
+      const callStr = luaText.slice(m.index, pos);
+      const afterStr = luaText.slice(pos, Math.min(luaText.length, pos + 450));
+      const ids = [];
+      const idRe = /Stringid\s*\(\s*id\s*,\s*(\d+)\s*\)/g;
+      let im;
+      while ((im = idRe.exec(callStr)) !== null) {
+        ids.push(Number(im[1]));
+      }
+      if (ids.length > 0) {
+        blocks.push({ ids, callStr, afterStr, startPos: m.index });
+      }
+    }
+    return blocks;
+  }
+
+  function inferInlineOptionPairs(idsCount, afterLua, fullCnDesc, fullTwDesc) {
+    // 針對卡片效果文中非「●」列點、而是寫在同一句「A或B」的子選項 (例如「回到牌組最上面或最下面」) 精準提取原文字句！
+    if (idsCount === 2) {
+      if (/SEQ_DECKTOP|SEQ_DECKBOTTOM/i.test(afterLua) || /(最上面或最下面|上面或下面)/.test(fullCnDesc)) {
+        const mTw = fullTwDesc.match(/((?:回到|放到|放置[在到於]?)(?:牌組|卡組)(?:的)?最?上面)或(最?下面)/);
+        if (mTw) {
+          const prefixTw = mTw[1].replace(/最?上面$/, '');
+          const mCn = fullCnDesc.match(/((?:回到|放到|放置[在到于]?)(?:卡组|牌组)(?:的)?最?上面)或(最?下面)/);
+          const prefixCn = mCn ? mCn[1].replace(/最?上面$/, '') : '回到卡组';
+          return [
+            { tw: mTw[1], cn: mCn ? mCn[1] : `${prefixCn}最上面` },
+            { tw: `${prefixTw}${mTw[2]}`, cn: `${prefixCn}${mCn ? mCn[2] : '最下面'}` }
+          ];
+        }
+        return [
+          { tw: '放置／回到牌組最上面', cn: '放置／回到卡组最上面' },
+          { tw: '放置／回到牌組最下面', cn: '放置／回到卡组最下面' }
+        ];
+      }
+      if (/UPDATE_LEVEL/i.test(afterLua) || /等級.*(上升|提高)或(下降|降低)|等级.*(上升|提高)或(下降|降低)/.test(fullCnDesc)) {
+        return [
+          { tw: '等級上升', cn: '等级上升' },
+          { tw: '等級下降', cn: '等级下降' }
+        ];
+      }
+      if (/POS_FACEUP_ATTACK/i.test(afterLua) && /POS_FACEDOWN_DEFENSE/i.test(afterLua)) {
+        return [
+          { tw: '表側攻擊表示', cn: '表侧攻击表示' },
+          { tw: '裡側守備表示', cn: '里侧守备表示' }
+        ];
+      }
+      const quotePairTw = fullTwDesc.match(/「([^」]+)」或「([^」]+)」/);
+      const quotePairCn = fullCnDesc.match(/「([^」]+)」或「([^」]+)」/);
+      if (quotePairTw && quotePairCn) {
+        return [
+          { tw: `「${quotePairTw[1]}」`, cn: `「${quotePairCn[1]}」` },
+          { tw: `「${quotePairTw[2]}」`, cn: `「${quotePairCn[2]}」` }
+        ];
+      }
+    }
+    if (idsCount === 3 && (/TYPE_MONSTER/i.test(afterLua) && /TYPE_SPELL/i.test(afterLua) && /TYPE_TRAP/i.test(afterLua))) {
+      return [
+        { tw: '怪獸卡', cn: '怪兽卡' },
+        { tw: '魔法卡', cn: '魔法卡' },
+        { tw: '陷阱卡', cn: '陷阱卡' }
+      ];
+    }
+    return null;
+  }
+
   function buildCardStringIdMap(code, luaText) {
     const res = new Map();
     const meta = getCardMeta(code);
@@ -450,10 +566,12 @@
     const clausesCn = [];
     const bulletsTw = [];
     const bulletsCn = [];
+    const fullDescCn = meta ? `${meta.zh_cn.pdesc || ''}\n${meta.zh_cn.desc || ''}` : '';
+    const fullDescTw = meta ? `${meta.zh_tw.pdesc || ''}\n${meta.zh_tw.desc || ''}` : '';
 
     if (meta) {
-      const linesCn = `${meta.zh_cn.pdesc || ''}\n${meta.zh_cn.desc || ''}`.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const linesTw = `${meta.zh_tw.pdesc || ''}\n${meta.zh_tw.desc || ''}`.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const linesCn = fullDescCn.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const linesTw = fullDescTw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       linesCn.forEach((line, i) => {
         const twLine = linesTw[i] || toLang(line);
         const cm = line.match(/^([①②③④⑤⑥⑦⑧])/);
@@ -462,16 +580,88 @@
           const shortTw = twLine.length > 44 ? `${twLine.slice(0, 44)}…` : twLine;
           clausesCn.push({ sym: cm[1], full: line, short: shortCn });
           clausesTw.push({ sym: cm[1], full: twLine, short: shortTw });
+          // 若同一行內嵌了「●...」子選項也一併提取
+          const inlineBulletsCn = line.split(/(?=[●•])/).slice(1);
+          const inlineBulletsTw = twLine.split(/(?=[●•])/).slice(1);
+          inlineBulletsCn.forEach((ib, bIdx) => {
+            bulletsCn.push(ib.replace(/^[●•]\s*/, '').trim());
+            bulletsTw.push((inlineBulletsTw[bIdx] || toLang(ib)).replace(/^[●•]\s*/, '').trim());
+          });
         } else if (line.startsWith('●') || line.startsWith('•')) {
-          bulletsCn.push(line.replace(/^[●•]\s*/, ''));
-          bulletsTw.push(twLine.replace(/^[●•]\s*/, ''));
+          bulletsCn.push(line.replace(/^[●•]\s*/, '').trim());
+          bulletsTw.push(twLine.replace(/^[●•]\s*/, '').trim());
         }
       });
     }
 
+    // 1. 先跨行精準解析所有 Duel.SelectEffect(...) 與 Duel.SelectOption(...) 呼叫！
+    //    絕不讓 HINT_SELECTMSG 或 CLIENT_HINT 誤吃卡片上的「●」效果選項文字！
+    const optionBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectEffect|SelectOption)');
+    let bulletCursor = 0;
+    for (const blk of optionBlocks) {
+      const uniqueIds = [...new Set(blk.ids)];
+      if (bulletCursor + uniqueIds.length <= bulletsCn.length) {
+        uniqueIds.forEach((idx) => {
+          if (!res.has(idx)) {
+            res.set(idx, {
+              tw: `● ${bulletsTw[bulletCursor]}`,
+              cn: `● ${bulletsCn[bulletCursor]}`
+            });
+          }
+          bulletCursor++;
+        });
+      } else {
+        const inferred = inferInlineOptionPairs(uniqueIds.length, blk.afterStr, fullDescCn, fullDescTw);
+        if (inferred && inferred.length === uniqueIds.length) {
+          uniqueIds.forEach((idx, k) => {
+            if (!res.has(idx)) {
+              res.set(idx, { tw: inferred[k].tw, cn: inferred[k].cn });
+            }
+          });
+        } else {
+          // 若仍有剩餘「●」子選項則優先對應，否則從後續分支註解提取
+          uniqueIds.forEach((idx) => {
+            if (res.has(idx)) return;
+            if (bulletCursor < bulletsCn.length) {
+              res.set(idx, {
+                tw: `● ${bulletsTw[bulletCursor]}`,
+                cn: `● ${bulletsCn[bulletCursor]}`
+              });
+              bulletCursor++;
+            }
+          });
+        }
+      }
+    }
+
+    // 2. 解析 Duel.SelectYesNo / SelectEffectYesNo (例如「那之後，可以讓自己墓地的...」選發後續處理)
+    const yesNoBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectYesNo|SelectEffectYesNo)');
+    const thenCanTw = [];
+    const thenCanCn = [];
+    const reThenTw = /(?:那之後|此外)，?可以([^。]+)/g;
+    const reThenCn = /(?:那之后|此外)，?可以([^。]+)/g;
+    let mt;
+    while ((mt = reThenTw.exec(fullDescTw)) !== null) thenCanTw.push(mt[1].trim());
+    while ((mt = reThenCn.exec(fullDescCn)) !== null) thenCanCn.push(mt[1].trim());
+    let yesNoCursor = 0;
+    for (const yBlk of yesNoBlocks) {
+      for (const idx of yBlk.ids) {
+        if (res.has(idx)) continue;
+        if (yesNoCursor < thenCanTw.length || yesNoCursor < thenCanCn.length) {
+          const phraseCn = thenCanCn[yesNoCursor] || thenCanTw[yesNoCursor];
+          const phraseTw = thenCanTw[yesNoCursor] || toLang(phraseCn);
+          res.set(idx, {
+            tw: `是否${phraseTw}？`,
+            cn: `是否${phraseCn}？`
+          });
+          yesNoCursor++;
+        }
+      }
+    }
+
+    // 3. 逐行掃描 SetDescription (對應卡片 ①②③ 條款)、CLIENT_HINT 與 HINT_SELECTMSG
     const lines = luaText.split(/\r?\n/);
     let effectOrdinal = 0;
-    let bulletOrdinal = 0;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -481,8 +671,9 @@
         const idx = Number(match[1]);
         if (res.has(idx)) continue;
 
-        // 檢查前後 8 行是否為 CLIENT_HINT 自肅提示或 SelectOption / SelectEffect ● 選項
         const windowText = lines.slice(Math.max(0, i - 3), Math.min(lines.length, i + 7)).join('\n');
+        const effectBlock = lines.slice(Math.max(0, i - 4), Math.min(lines.length, i + 13)).join('\n');
+        const isTriggerEff = /EFFECT_TYPE_TRIGGER_[OF]|EFFECT_TYPE_FLIP/i.test(effectBlock) && !/EFFECT_TYPE_QUICK_[OF]|EFFECT_TYPE_IGNITION/i.test(effectBlock);
         let nearestComment = '';
         for (let k = i; k >= Math.max(0, i - 5); k--) {
           const cm = lines[k].trim().match(/^--\s*(.+)/);
@@ -493,35 +684,40 @@
         }
 
         const isClientHint = /EFFECT_FLAG_CLIENT_HINT/.test(windowText);
-        const isOptionSelect = /SelectOption|SelectEffect/.test(line) || /SelectOption|SelectEffect/.test(lines[Math.max(0, i - 1)] || '');
+        const isHintSelectMsg = /HINT_SELECTMSG/.test(line);
 
-        if (isOptionSelect && bulletOrdinal < bulletsCn.length) {
-          res.set(idx, {
-            tw: `● ${bulletsTw[bulletOrdinal]}`,
-            cn: `● ${bulletsCn[bulletOrdinal]}`
-          });
-          bulletOrdinal++;
-        } else if (!isClientHint && /SetDescription/.test(line) && effectOrdinal < clausesCn.length) {
+        if (!isClientHint && !isHintSelectMsg && /SetDescription/.test(line) && effectOrdinal < clausesCn.length) {
           res.set(idx, {
             tw: `${clausesTw[effectOrdinal].short}`,
             cn: `${clausesCn[effectOrdinal].short}`,
-            sym: clausesTw[effectOrdinal].sym
+            fullTw: clausesTw[effectOrdinal].full,
+            fullCn: clausesCn[effectOrdinal].full,
+            sym: clausesTw[effectOrdinal].sym,
+            isTrigger: isTriggerEff
           });
           effectOrdinal++;
+        } else if (isHintSelectMsg) {
+          const hintPair = translateLuaCommentHint(nearestComment);
+          res.set(idx, {
+            tw: hintPair ? `請選擇卡片（${hintPair[0]}）` : '請選擇要操作的卡片',
+            cn: hintPair ? `请选择卡片（${hintPair[1]}）` : '请选择要操作的卡片'
+          });
+        } else if (isClientHint) {
+          res.set(idx, {
+            tw: '卡片效果／自肅適用中',
+            cn: '卡片效果／自肃适用中'
+          });
         } else {
           const hintPair = translateLuaCommentHint(nearestComment);
           if (hintPair) {
-            res.set(idx, { tw: hintPair[0], cn: hintPair[1] });
-          } else if (bulletOrdinal < bulletsCn.length) {
-            res.set(idx, {
-              tw: `● ${bulletsTw[bulletOrdinal]}`,
-              cn: `● ${bulletsCn[bulletOrdinal]}`
-            });
-            bulletOrdinal++;
+            res.set(idx, { tw: hintPair[0], cn: hintPair[1], isTrigger: isTriggerEff });
+          } else if (clausesTw.length === 1) {
+            res.set(idx, { tw: clausesTw[0].short, cn: clausesCn[0].short, fullTw: clausesTw[0].full, fullCn: clausesCn[0].full, isTrigger: isTriggerEff });
           } else {
             res.set(idx, {
-              tw: `效果選項 #${idx + 1}`,
-              cn: `效果选项 #${idx + 1}`
+              tw: `適用效果 #${idx + 1}`,
+              cn: `适用效果 #${idx + 1}`,
+              isTrigger: isTriggerEff
             });
           }
         }
@@ -588,6 +784,19 @@
     return '';
   }
 
+  function decodeFullClauseFromDesc(descBig, cardCode) {
+    const d = typeof descBig === 'bigint' ? descBig : BigInt(descBig || 0);
+    if (d < 1048576n) return '';
+    const code = Number(d >> 20n) || Number(cardCode || 0);
+    const idx = Number(d & 0xfffffn);
+    const cardMap = luaDescCache.get(code);
+    if (cardMap && cardMap.has(idx)) {
+      const item = cardMap.get(idx);
+      return isTw() ? (item.fullTw || item.tw || '') : (item.fullCn || item.cn || '');
+    }
+    return '';
+  }
+
   function getHintSelectTitle(hintNum, fallbackTw, fallbackCn) {
     const n = Number(hintNum || 0);
     if (HINTMSG_MAP[n]) return t(HINTMSG_MAP[n][0], HINTMSG_MAP[n][1]);
@@ -596,8 +805,23 @@
   }
 
   // ================= WASM 核心初始化與卡片 CDB 結構映射 =================
+  async function ensureEdbPatchLoaded() {
+    if (edbPatch) return;
+    try {
+      const txt = await fetchTextWithTimeout('./ocgcore/edb_patch.json', 6000);
+      if (txt) {
+        edbPatch = JSON.parse(txt);
+      }
+    } catch (e) {
+      console.warn('載入 edb_patch.json 失敗:', e);
+    }
+    if (!edbPatch) {
+      edbPatch = { overrides: {}, tokens: {}, setcodeRemap: {} };
+    }
+  }
+
   async function ensureOcgCoreReady(onProgress) {
-    await ensureStringsLoaded();
+    await Promise.all([ensureStringsLoaded(), ensureEdbPatchLoaded()]);
     if (ocgCore && ocgMod) return;
 
     if (onProgress) onProgress(t('正在載入 ygopro-core WebAssembly 規則引擎...', '正在加载 ygopro-core WebAssembly 规则引擎...'), 5);
@@ -629,14 +853,20 @@
     return exactNameCodeMap;
   }
 
-  function unpackSetcodes(rawSetcode) {
+  function unpackSetcodes(rawSetcode, applyRemap = false) {
     if (!rawSetcode) return [];
     if (Array.isArray(rawSetcode)) return rawSetcode.map(Number).filter(x => x > 0);
     let v = BigInt(rawSetcode);
+    const remap = (applyRemap && edbPatch && edbPatch.setcodeRemap) ? edbPatch.setcodeRemap : null;
     const out = [];
     for (let i = 0; i < 4; i++) {
-      const chunk = Number(v & 0xffffn);
-      if (chunk > 0) out.push(chunk);
+      let chunk = Number(v & 0xffffn);
+      if (chunk > 0) {
+        if (remap && remap[String(chunk)] !== undefined) {
+          chunk = Number(remap[String(chunk)]);
+        }
+        out.push(chunk);
+      }
       v >>= 16n;
     }
     return out;
@@ -646,6 +876,24 @@
     const num = Number(code || 0);
     const meta = getCardMeta(num);
     if (!meta) {
+      const edbTok = edbPatch && edbPatch.tokens && edbPatch.tokens[String(num)];
+      if (edbTok) {
+        const rawLv = Number(edbTok[3] || 1);
+        return {
+          code: num,
+          alias: 0,
+          setcodes: unpackSetcodes(edbTok[6], false),
+          type: Number(edbTok[0] || 0x4011),
+          level: rawLv & 0xff,
+          attribute: Number(edbTok[5] || 0),
+          race: BigInt(edbTok[4] || 0),
+          attack: Number(edbTok[1] ?? 0),
+          defense: Number(edbTok[2] ?? 0),
+          lscale: (rawLv >>> 24) & 0xff,
+          rscale: (rawLv >>> 16) & 0xff,
+          link_marker: 0
+        };
+      }
       const tok = tokenMetaCache.get(num);
       return {
         code: num,
@@ -668,7 +916,9 @@
     const type = Number(rd.type || 0);
     const isLink = (type & 0x4000000) !== 0;
 
-    let alias = Number(rd.alias || 0);
+    // 優先套用 ProjectIgnis BabelCDB 對齊補丁，確保官方 Lua 腳本的 IsSetCard(SET_*) 與同名卡規則 100% 精準匹配！
+    const ov = edbPatch && edbPatch.overrides && edbPatch.overrides[String(num)];
+    let alias = ov ? Number(ov[1] || 0) : Number(rd.alias || 0);
     if (!alias && meta.zh_cn && meta.zh_cn.desc) {
       const am = meta.zh_cn.desc.match(/这[个张]卡名在规则上当作「([^」]+)」使用/);
       if (am) {
@@ -677,13 +927,17 @@
       }
     }
 
+    const setcodes = ov
+      ? unpackSetcodes(ov[0], false)
+      : unpackSetcodes(rd.setcode, true);
+
     const lscale = ((rawLevel >>> 24) & 0xff) || Number(meta.data && meta.data.scale) || 0;
     const rscale = ((rawLevel >>> 16) & 0xff) || Number(meta.data && meta.data.scale) || 0;
 
     return {
       code: num,
       alias,
-      setcodes: unpackSetcodes(rd.setcode),
+      setcodes,
       type,
       level: rawLevel & 0xff,
       attribute: Number(rd.attribute || 0),
@@ -766,12 +1020,38 @@
   }
 
   // ================= 座標與狀態同步 (ocgcore C++ 記憶體 -> Master Duel 雙人鏡像介面) =================
+  const FALLBACK_OCG_LOC = {
+    DECK: 0x01,
+    HAND: 0x02,
+    MZONE: 0x04,
+    SZONE: 0x08,
+    GRAVE: 0x10,
+    REMOVED: 0x20,
+    EXTRA: 0x40,
+    OVERLAY: 0x80,
+    FZONE: 0x100,
+    PZONE: 0x200
+  };
+  const FALLBACK_LINK_MARKER = {
+    BOTTOM_LEFT: 0x001,
+    BOTTOM: 0x002,
+    BOTTOM_RIGHT: 0x004,
+    LEFT: 0x008,
+    RIGHT: 0x020,
+    TOP_LEFT: 0x040,
+    TOP: 0x080,
+    TOP_RIGHT: 0x100
+  };
+
   function toUiSide(ocgController) {
-    return Number(ocgController) === duelState.humanP ? 0 : 1;
+    const refTeam = activePerspectiveTeam !== null
+      ? activePerspectiveTeam
+      : (duelState ? duelState.humanP : 0);
+    return Number(ocgController) === Number(refTeam) ? 0 : 1;
   }
 
   function normalizeOcgLoc(location, sequence) {
-    const { OcgLocation } = ocgMod;
+    const OcgLocation = ocgMod ? ocgMod.OcgLocation : FALLBACK_OCG_LOC;
     let loc = Number(location) & ~OcgLocation.OVERLAY;
     let seq = Number(sequence);
     if (loc === OcgLocation.FZONE) {
@@ -1025,15 +1305,20 @@
     duelState.emz = emz;
 
     if (selectedInstId && !cards[selectedInstId]) {
-      selectedInstId = sides[0].zones.hand[0] || null;
+      if (lastInspectedCode > 0) {
+        previewCardCode = lastInspectedCode;
+        selectedInstId = null;
+      } else {
+        selectedInstId = sides[0].zones.hand[0] || null;
+      }
     }
   }
 
   // 計算場上雙向連結箭頭指向的怪獸格
   function computeBilateralLinkedSlots() {
     const res = [new Set(), new Set()];
-    if (!duelState || !ocgMod) return res;
-    const { OcgLinkMarker } = ocgMod;
+    if (!duelState) return res;
+    const OcgLinkMarker = ocgMod ? ocgMod.OcgLinkMarker : FALLBACK_LINK_MARKER;
 
     const addIfValid = (side, col) => {
       if (col >= 0 && col <= 4) res[side].add(col);
@@ -1077,7 +1362,9 @@
   function isCardPublicToPlayer(inst) {
     if (!inst) return false;
     if (!inst.cardId) return false;
-    if (inst.controller === 0 && inst.owner === 0) return true;
+    if (!duelState || !duelState.isSpectator) {
+      if (inst.controller === 0 && inst.zone !== 'deck') return true;
+    }
     if (inst.isPublic) return true;
     if (inst.zone === 'hand' || inst.zone === 'deck') return false;
     if (inst.zone === 'extra' && !inst.extraFaceUp) return false;
@@ -1087,9 +1374,10 @@
 
   // ================= 訊息事件處理與對戰紀錄生成 =================
   function formatZoneShort(ocgCtrl, location, sequence) {
-    if (!ocgMod) return '';
-    const { OcgLocation } = ocgMod;
-    const sideLbl = toUiSide(ocgCtrl) === 0 ? t('我方', '我方') : t('對方', '对方');
+    const OcgLocation = ocgMod ? ocgMod.OcgLocation : FALLBACK_OCG_LOC;
+    const sideLbl = toUiSide(ocgCtrl) === 0
+      ? (duelState && duelState.isSpectator ? getPlayerName(0) : t('我方', '我方'))
+      : (duelState && duelState.isSpectator ? getPlayerName(1) : t('對方', '对方'));
     const { loc, seq } = normalizeOcgLoc(location, sequence);
     if (loc === OcgLocation.DECK) return `${sideLbl}·${t('牌組', '卡组')}`;
     if (loc === OcgLocation.HAND) return `${sideLbl}·${t('手牌', '手卡')}`;
@@ -1101,19 +1389,49 @@
     return sideLbl;
   }
 
+  function formatCurrentPhaseBanner() {
+    if (!duelState || !ocgMod) return '';
+    const { OcgPhase } = ocgMod;
+    const ph = duelState.rawPhase;
+    const phNames = {
+      DP: t('抽牌階段 (Draw Phase)', '抽卡阶段 (Draw Phase)'),
+      SP: t('準備階段 (Standby Phase)', '准备阶段 (Standby Phase)'),
+      MP1: t('主要階段 1 (Main Phase 1)', '主要阶段 1 (Main Phase 1)'),
+      BP: ph === OcgPhase.DAMAGE || ph === OcgPhase.DAMAGE_CAL
+        ? t('戰鬥階段 — 傷害步驟 (Damage Step)', '战斗阶段 — 伤害步骤 (Damage Step)')
+        : t('戰鬥階段 (Battle Phase)', '战斗阶段 (Battle Phase)'),
+      MP2: t('主要階段 2 (Main Phase 2)', '主要阶段 2 (Main Phase 2)'),
+      EP: t('結束階段 (End Phase)', '结束阶段 (End Phase)')
+    };
+    return `${getPlayerName(duelState.turnPlayer)} — ${phNames[duelState.phase] || duelState.phase}`;
+  }
+
   function handleEventMessage(m) {
     const { OcgMessageType, OcgPhase, OcgHintType, OcgLocation } = ocgMod;
     switch (m.type) {
       case OcgMessageType.NEW_TURN: {
         const uiSide = toUiSide(m.player);
+        duelState.rawTurnOcgPlayer = Number(m.player);
         duelState.turnCountRaw += 1;
         duelState.turnNumber = duelState.turnCountRaw;
         duelState.turnPlayer = uiSide;
         duelState.normalSummonUsedThisTurn = [false, false];
         duelState.activeAttack = null;
+        duelState.lingeringCardCodes = [];
         duelState.aiPhaseActionCount = 0;
         duelState.aiUsedActKeys.clear();
         pushLog(`=== [Turn ${duelState.turnNumber}] ${getPlayerName(uiSide)} ${t('的回合', '的回合')} ===`, 'system');
+        if (duelState.turnNumber > 1) {
+          return {
+            beatMs: Math.round(eventBeatMs * 0.9),
+            spotlight: {
+              kind: uiSide === 1 ? 'opp' : 'self',
+              code: 0,
+              badge: `TURN ${duelState.turnNumber}`,
+              title: `${getPlayerName(uiSide)} ${t('的回合開始', '的回合开始')}`
+            }
+          };
+        }
         break;
       }
 
@@ -1133,17 +1451,7 @@
         } else {
           duelState.phase = 'BP';
         }
-        const phNames = {
-          DP: t('抽牌階段 (Draw Phase)', '抽卡阶段 (Draw Phase)'),
-          SP: t('準備階段 (Standby Phase)', '准备阶段 (Standby Phase)'),
-          MP1: t('主要階段 1 (Main Phase 1)', '主要阶段 1 (Main Phase 1)'),
-          BP: ph === OcgPhase.DAMAGE || ph === OcgPhase.DAMAGE_CAL
-            ? t('戰鬥階段 — 傷害步驟 (Damage Step)', '战斗阶段 — 伤害步骤 (Damage Step)')
-            : t('戰鬥階段 (Battle Phase)', '战斗阶段 (Battle Phase)'),
-          MP2: t('主要階段 2 (Main Phase 2)', '主要阶段 2 (Main Phase 2)'),
-          EP: t('結束階段 (End Phase)', '结束阶段 (End Phase)')
-        };
-        duelState.bannerMsg = `${getPlayerName(duelState.turnPlayer)} — ${phNames[duelState.phase] || duelState.phase}`;
+        duelState.bannerMsg = formatCurrentPhaseBanner();
         break;
       }
 
@@ -1155,6 +1463,24 @@
           if (optTxt) {
             pushLog(`[${t('效果選擇', '效果选择')}] ${optTxt}`, 'chain');
           }
+        } else if (m.hint_type === OcgHintType.CARD) {
+          const hintCode = Number(m.hint || 0);
+          if (hintCode > 0) {
+            const cName = getCardNameByCode(hintCode);
+            if (!duelState.lingeringCardCodes.includes(hintCode)) {
+              duelState.lingeringCardCodes.push(hintCode);
+            }
+            pushLog(`[${t('持續效果觸發', '持续效果触发')}]「${cName}」${t('的持續適用效果觸發！', '的持续适用效果触发！')}`, 'chain');
+            return {
+              beatMs: Math.round(eventBeatMs * 1.18),
+              spotlight: {
+                kind: 'chain',
+                code: hintCode,
+                badge: t('持續效果觸發', '持续效果触发'),
+                title: `「${cName}」${t('持續適用效果觸發！', '持续适用效果触发！')}`
+              }
+            };
+          }
         }
         break;
       }
@@ -1163,34 +1489,103 @@
         const side = toUiSide(m.player);
         const cnt = (m.drawn || []).length;
         if (duelState.turnCountRaw > 0 && cnt > 0) {
-          pushLog(`[${getPlayerName(side)}] ${t(`抽了 ${cnt} 張牌`, `抽了 ${cnt} 张卡`)}`);
+          const rawFirst = m.drawn && m.drawn[0];
+          const actualCode = Number((rawFirst && typeof rawFirst === 'object') ? rawFirst.code : (rawFirst || 0));
+          const canHostSeeDraw = !duelState.isSpectator && side === 0 && actualCode > 0;
+          if (canHostSeeDraw && cnt === 1) {
+            pushLog(`[${getPlayerName(side)}] ${t('抽了 1 張牌', '抽了 1 张卡')}`);
+          } else {
+            pushLog(`[${getPlayerName(side)}] ${t(`抽了 ${cnt} 張牌`, `抽了 ${cnt} 张卡`)}`);
+          }
+          const isEffectDraw = duelState.rawPhase !== OcgPhase.DRAW || duelState.chainStack.length > 0 || Boolean(duelState.lastChainingInfo);
+          if (isEffectDraw) {
+            const pubTitle = `${getPlayerName(side)} ${t(`依效果抽了 ${cnt} 張牌`, `依效果抽了 ${cnt} 张卡`)}`;
+            const privTitle = actualCode > 0 && cnt === 1
+              ? `${getPlayerName(side)} ${t('依效果抽牌', '依效果抽卡')}：「${getCardNameByCode(actualCode)}」`
+              : pubTitle;
+            return {
+              beatMs: Math.round(eventBeatMs * 0.85),
+              spotlight: {
+                kind: side === 1 ? 'opp' : 'self',
+                code: canHostSeeDraw ? actualCode : 0,
+                isBack: !canHostSeeDraw,
+                privateForOcgTeam: Number(m.player),
+                privateCode: actualCode,
+                privateTitle: privTitle,
+                publicTitle: pubTitle,
+                badge: t('效果抽牌', '效果抽卡'),
+                title: canHostSeeDraw ? privTitle : pubTitle
+              }
+            };
+          }
         }
         break;
       }
 
       case OcgMessageType.SUMMONING: {
         const side = toUiSide(m.controller);
+        const cName = getCardNameByCode(m.code);
         duelState.normalSummonUsedThisTurn[side] = true;
-        pushLog(`[${getPlayerName(side)}] ${t('通常召喚', '通常召唤')}「${getCardNameByCode(m.code)}」`);
-        break;
+        pushLog(`[${getPlayerName(side)}] ${t('通常召喚', '通常召唤')}「${cName}」`);
+        return {
+          beatMs: side === 1 ? eventBeatMs : Math.round(eventBeatMs * 0.45),
+          spotlight: {
+            kind: side === 1 ? 'opp' : 'self',
+            code: m.code,
+            badge: t('通常召喚', '通常召唤'),
+            title: `${getPlayerName(side)} ${t('通常召喚', '通常召唤')}「${cName}」`
+          }
+        };
       }
 
       case OcgMessageType.SPSUMMONING: {
         const side = toUiSide(m.controller);
-        pushLog(`[${getPlayerName(side)}] ${t('特殊召喚', '特殊召唤')}「${getCardNameByCode(m.code)}」`);
-        break;
+        const cName = getCardNameByCode(m.code);
+        pushLog(`[${getPlayerName(side)}] ${t('特殊召喚', '特殊召唤')}「${cName}」`);
+        return {
+          beatMs: side === 1 ? eventBeatMs : Math.round(eventBeatMs * 0.45),
+          spotlight: {
+            kind: side === 1 ? 'opp' : 'self',
+            code: m.code,
+            badge: t('特殊召喚', '特殊召唤'),
+            title: `${getPlayerName(side)} ${t('特殊召喚', '特殊召唤')}「${cName}」`
+          }
+        };
       }
 
       case OcgMessageType.FLIPSUMMONING: {
         const side = toUiSide(m.controller);
-        pushLog(`[${getPlayerName(side)}] ${t('反轉召喚', '反转召唤')}「${getCardNameByCode(m.code)}」`);
-        break;
+        const cName = getCardNameByCode(m.code);
+        pushLog(`[${getPlayerName(side)}] ${t('反轉召喚', '反转召唤')}「${cName}」`);
+        return {
+          beatMs: side === 1 ? eventBeatMs : Math.round(eventBeatMs * 0.45),
+          spotlight: {
+            kind: side === 1 ? 'opp' : 'self',
+            code: m.code,
+            badge: t('反轉召喚', '反转召唤'),
+            title: `${getPlayerName(side)} ${t('反轉召喚', '反转召唤')}「${cName}」`
+          }
+        };
       }
 
       case OcgMessageType.SET: {
         const side = toUiSide(m.controller);
         const isMon = m.location === OcgLocation.MZONE;
-        pushLog(`[${getPlayerName(side)}] ${isMon ? t('裡側守備覆蓋怪獸', '里侧守备盖放怪兽') : t('覆蓋魔法·陷阱卡', '盖放魔法·陷阱卡')}`);
+        duelState.setTurnByLocKey.set(makeLocKey(m.controller, m.location, m.sequence, -1), duelState.turnNumber);
+        const actTxt = isMon ? t('裡側守備覆蓋怪獸', '里侧守备盖放怪兽') : t('覆蓋魔法·陷阱卡', '盖放魔法·陷阱卡');
+        pushLog(`[${getPlayerName(side)}] ${actTxt}`);
+        if (side === 1) {
+          return {
+            beatMs: Math.round(eventBeatMs * 0.78),
+            spotlight: {
+              kind: 'opp',
+              code: 0,
+              isBack: true,
+              badge: t('覆蓋卡片', '盖放卡片'),
+              title: `${getPlayerName(side)} ${actTxt}`
+            }
+          };
+        }
         break;
       }
 
@@ -1207,26 +1602,76 @@
           clauseSym: sym,
           desc: decodeDescriptionBigInt(m.description, m.code)
         };
-        pushLog(`[CL${m.chain_size}] ${getPlayerName(side)} ${t('發動', '发动')}「${cardName}」${sym ? ` ${sym}` : ''}`, 'chain');
-        duelState.bannerMsg = `CL${m.chain_size}：${getPlayerName(side)} ${t('發動', '发动')}「${cardName}」${sym}`;
-        break;
+        const verb = m.chain_size > 1 ? t('連鎖發動', '连锁发动') : t('發動', '发动');
+        pushLog(`[CL${m.chain_size}] ${getPlayerName(side)} ${verb}「${cardName}」${sym ? ` ${sym}` : ''}`, 'chain');
+        duelState.bannerMsg = `CL${m.chain_size}：${getPlayerName(side)} ${verb}「${cardName}」${sym}`;
+        // 紀錄已知本回合持續適用型手坑（多多迷寶 / 增殖的G / 斯奎茲 / 鎖鳥 / 次元吸引者），方便在場上狀態列即時顯示適用中！
+        if ([42141493, 84192580, 87126721, 23434538, 47605577, 94145021, 3055018].includes(Number(m.code))) {
+          if (!duelState.lingeringCardCodes.includes(Number(m.code))) {
+            duelState.lingeringCardCodes.push(Number(m.code));
+          }
+        }
+        return {
+          // 拉長連鎖跳出前的視覺展示時間，讓玩家看清楚對手或自身剛發動的卡片再進入連鎖視窗！
+          beatMs: side === 1 ? Math.round(eventBeatMs * 1.65) : Math.round(eventBeatMs * 0.95),
+          spotlight: {
+            kind: 'chain',
+            code: m.code,
+            badge: `CL${m.chain_size} ${m.chain_size > 1 ? t('連鎖', '连锁') : t('發動', '发动')}`,
+            title: `${getPlayerName(side)} ${verb}「${cardName}」${sym ? ` ${sym}` : ''}`
+          }
+        };
+      }
+
+      case OcgMessageType.CHAIN_SOLVING: {
+        const link = duelState.chainStack[m.chain_size - 1];
+        const lCode = link ? link.cardId : (duelState.lastChainingInfo ? duelState.lastChainingInfo.code : 0);
+        const lName = link ? link.cardName : (lCode ? getCardNameByCode(lCode) : `CL${m.chain_size}`);
+        const lSym = link && link.clauseSym ? ` ${link.clauseSym}` : '';
+        duelState.bannerMsg = `${t('正在結算連鎖', '正在结算连锁')} CL${m.chain_size}：「${lName}」${lSym}`;
+        return {
+          beatMs: Math.round(eventBeatMs * 1.25),
+          spotlight: {
+            kind: 'chain',
+            code: lCode,
+            badge: `${t('結算', '结算')} CL${m.chain_size}`,
+            title: `${t('正在處理效果', '正在处理效果')}：「${lName}」${lSym}`
+          }
+        };
       }
 
       case OcgMessageType.CHAIN_NEGATED:
       case OcgMessageType.CHAIN_DISABLED: {
         pushLog(`[CL${m.chain_size}] ${t('連鎖發動或效果被無效！', '连锁发动或效果被无效！')}`, 'interrupt');
-        break;
+        return {
+          beatMs: Math.round(eventBeatMs * 0.7),
+          spotlight: {
+            kind: 'chain',
+            code: 0,
+            badge: `CL${m.chain_size} ${t('無效', '无效')}`,
+            title: `CL${m.chain_size} ${t('的發動或效果已被無效化！', '的发动或效果已被无效化！')}`
+          }
+        };
       }
 
       case OcgMessageType.CHAIN_END: {
         duelState.lastChainingInfo = null;
-        break;
+        duelState.bannerMsg = formatCurrentPhaseBanner();
+        return { clearSpotlightAfter: true };
       }
 
       case OcgMessageType.DAMAGE: {
         const side = toUiSide(m.player);
         pushLog(`[${getPlayerName(side)}] ${t('受到傷害', '受到伤害')} -${m.amount}`, 'battle');
-        break;
+        return {
+          beatMs: Math.round(eventBeatMs * 0.65),
+          spotlight: {
+            kind: side === 1 ? 'self' : 'opp',
+            code: 0,
+            badge: `-${m.amount} LP`,
+            title: `${getPlayerName(side)} ${t('受到傷害', '受到伤害')} -${m.amount}`
+          }
+        };
       }
 
       case OcgMessageType.RECOVER: {
@@ -1238,7 +1683,15 @@
       case OcgMessageType.PAY_LPCOST: {
         const side = toUiSide(m.player);
         pushLog(`[${getPlayerName(side)}] ${t('支付基本分代價', '支付基本分代价')} -${m.amount}`);
-        break;
+        return {
+          beatMs: Math.round(eventBeatMs * 0.58),
+          spotlight: {
+            kind: side === 1 ? 'opp' : 'self',
+            code: 0,
+            badge: `-${m.amount} LP`,
+            title: `${getPlayerName(side)} ${t('支付基本分代價', '支付基本分代价')} -${m.amount}`
+          }
+        };
       }
 
       case OcgMessageType.ATTACK: {
@@ -1249,15 +1702,27 @@
           ? duelState.locToInstId.get(makeLocKey(m.target.controller, m.target.location, m.target.sequence, -1))
           : null;
         duelState.activeAttack = { attackerId: atkInstId, targetId: tgtInstId };
-        const atkCard = atkInstId && duelState.cards[atkInstId] ? getCardNameByCode(duelState.cards[atkInstId].cardId) : t('怪獸', '怪兽');
+        const atkCode = atkInstId && duelState.cards[atkInstId] ? duelState.cards[atkInstId].cardId : 0;
+        const atkCard = atkCode ? getCardNameByCode(atkCode) : t('怪獸', '怪兽');
+        let titleTxt = '';
         if (!m.target) {
+          titleTxt = `${getPlayerName(atkSide)}「${atkCard}」${t('宣言直接攻擊！', '宣言直接攻击！')}`;
           pushLog(`[${getPlayerName(atkSide)}] 「${atkCard}」${t('宣言直接攻擊！', '宣言直接攻击！')}`, 'battle');
         } else {
           const tgtObj = tgtInstId && duelState.cards[tgtInstId];
           const tgtName = tgtObj && isCardPublicToPlayer(tgtObj) ? `「${getCardNameByCode(tgtObj.cardId)}」` : t('裡側守備怪獸', '里侧守备怪兽');
+          titleTxt = `${getPlayerName(atkSide)}「${atkCard}」${t('攻擊', '攻击')} ${tgtName}`;
           pushLog(`[${getPlayerName(atkSide)}] 「${atkCard}」${t('攻擊', '攻击')} ${tgtName}`, 'battle');
         }
-        break;
+        return {
+          beatMs: Math.round(eventBeatMs * 1.1),
+          spotlight: {
+            kind: atkSide === 1 ? 'opp' : 'self',
+            code: atkCode,
+            badge: t('攻擊宣言', '攻击宣言'),
+            title: titleTxt
+          }
+        };
       }
 
       case OcgMessageType.DAMAGE_STEP_END:
@@ -1267,37 +1732,187 @@
       }
 
       case OcgMessageType.CONFIRM_CARDS:
-      case OcgMessageType.CONFIRM_DECKTOP: {
-        if (m.cards && m.cards.length > 0) {
-          const names = m.cards.filter(c => c.code > 0).map(c => `「${getCardNameByCode(c.code)}」`).join('、');
-          if (names) {
-            pushLog(`[${t('公開確認', '公开确认')}] ${names}`, 'system');
-          }
+      case OcgMessageType.CONFIRM_DECKTOP:
+      case OcgMessageType.CONFIRM_EXTRATOP: {
+        const validCards = (m.cards || []).filter(c => c && Number(c.code) > 0);
+        if (validCards.length > 0) {
+          const first = validCards[0];
+          const ownerSide = first.controller !== undefined ? toUiSide(first.controller) : (1 - toUiSide(m.player));
+          const fromLbl = first.location
+            ? formatZoneShort(first.controller !== undefined ? first.controller : m.player, first.location, first.sequence || 0)
+            : getPlayerName(ownerSide);
+          const names = validCards.map(c => `「${getCardNameByCode(c.code)}」`).join('、');
+          pushLog(`[${t('公開確認', '公开确认')}] ${fromLbl}：${names}`, 'system');
+          return {
+            beatMs: Math.round(eventBeatMs * 0.8),
+            coalesceKey: `confirm:${ownerSide}`,
+            cardName: getCardNameByCode(first.code),
+            spotlight: {
+              kind: ownerSide === 1 ? 'opp' : 'self',
+              code: Number(first.code),
+              badge: t('公開確認', '公开确认'),
+              title: `${fromLbl} ${t('公開', '公开')} ${names}`
+            }
+          };
         }
         break;
       }
 
       case OcgMessageType.MOVE: {
-        if (m.card > 0 && m.from.location !== m.to.location) {
-          // 記錄關鍵離場/送墓/除外/加手/回牌組動作
+        if (m.from.location === OcgLocation.SZONE || m.from.location === OcgLocation.MZONE) {
+          duelState.setTurnByLocKey.delete(makeLocKey(m.from.controller, m.from.location, m.from.sequence, -1));
+        }
+        if (m.from.location !== m.to.location) {
           const toLoc = m.to.location;
           const fromLoc = m.from.location;
           const ownerSide = toUiSide(m.to.controller);
-          const isPublicMove =
-            toLoc === OcgLocation.GRAVE ||
-            (toLoc === OcgLocation.REMOVED && (m.to.position & ocgMod.OcgPosition.FACEUP) !== 0) ||
-            (toLoc === OcgLocation.HAND && (ownerSide === 0 || fromLoc === OcgLocation.GRAVE || fromLoc === OcgLocation.MZONE)) ||
-            (toLoc === OcgLocation.DECK && fromLoc !== OcgLocation.DECK && (ownerSide === 0 || (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0));
-          if (isPublicMove && toLoc !== OcgLocation.MZONE && toLoc !== OcgLocation.SZONE) {
+          const fromZoneTxt = formatZoneShort(m.from.controller, m.from.location, m.from.sequence);
+
+          // 1. 除外（含從額外牌組隨機除外、墓地除外、裡側除外等）
+          if (toLoc === OcgLocation.REMOVED) {
+            const isFaceUpBanish = (m.to.position & ocgMod.OcgPosition.FACEUP) !== 0;
+            const canSeeCode = m.card > 0 && (isFaceUpBanish || ownerSide === 0);
+            if (isFaceUpBanish && m.card > 0) {
+              const cName = getCardNameByCode(m.card);
+              const badgeTxt = fromLoc === OcgLocation.EXTRA ? t('額外除外', '额外除外') : t('卡片除外', '卡片除外');
+              pushLog(`${fromZoneTxt} →「${cName}」${t('除外', '除外')}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.95),
+                coalesceKey: `banish_fu:${ownerSide}:${fromLoc}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: badgeTxt,
+                  title: `${fromZoneTxt} → ${t('將', '将')}「${cName}」${t('除外！', '除外！')}`
+                }
+              };
+            } else {
+              const actualCode = Number(m.card || 0);
+              const canHostSee = actualCode > 0 && !duelState.isSpectator && ownerSide === 0;
+              const cName = actualCode > 0 ? getCardNameByCode(actualCode) : '';
+              const pubTitle = `${fromZoneTxt} → ${t('裡側除外卡片', '里侧除外卡片')}`;
+              const privTitle = actualCode > 0
+                ? `${fromZoneTxt} → ${t('將', '将')}「${cName}」${t('裡側除外！', '里侧除外！')}`
+                : pubTitle;
+              pushLog(`${fromZoneTxt} → ${t('裡側除外 1 張卡片', '里侧除外 1 张卡片')}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.8),
+                coalesceKey: `banish_fd:${ownerSide}:${fromLoc}`,
+                cardName: canHostSee ? cName : '',
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: canHostSee ? actualCode : 0,
+                  isBack: !canHostSee,
+                  privateForOcgTeam: Number(m.to.controller),
+                  privateCode: actualCode,
+                  privateTitle: privTitle,
+                  publicTitle: pubTitle,
+                  badge: t('裡側除外', '里侧除外'),
+                  title: canHostSee ? privTitle : pubTitle
+                }
+              };
+            }
+          }
+
+          // 2. 送去墓地／手牌捨棄／牌組或額外堆墓／場上破壞
+          if (toLoc === OcgLocation.GRAVE && m.card > 0) {
             const cName = getCardNameByCode(m.card);
-            if (toLoc === OcgLocation.GRAVE) {
-              pushLog(`「${cName}」${t('送去墓地', '送去墓地')}`);
-            } else if (toLoc === OcgLocation.REMOVED) {
-              pushLog(`「${cName}」${t('除外', '除外')}`);
-            } else if (toLoc === OcgLocation.HAND && fromLoc === OcgLocation.DECK) {
-              pushLog(`[${getPlayerName(ownerSide)}] ${t('從牌組將', '从卡组将')}「${cName}」${t('加入手牌', '加入手卡')}`);
-            } else if (toLoc === OcgLocation.DECK) {
-              pushLog(`「${cName}」${t('返回牌組', '返回卡组')}`);
+            if (fromLoc === OcgLocation.HAND) {
+              pushLog(`${fromZoneTxt} →「${cName}」${t('捨棄／送去墓地', '舍弃／送去墓地')}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.82),
+                coalesceKey: `gy_hand:${ownerSide}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: t('手牌送墓', '手卡送墓'),
+                  title: `${fromZoneTxt} → ${t('將', '将')}「${cName}」${t('捨棄／送去墓地', '舍弃／送去墓地')}`
+                }
+              };
+            }
+            if (fromLoc === OcgLocation.DECK || fromLoc === OcgLocation.EXTRA) {
+              pushLog(`${fromZoneTxt} →「${cName}」${t('送去墓地', '送去墓地')}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.78),
+                coalesceKey: `gy_deck:${ownerSide}:${fromLoc}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: t('送去墓地', '送去墓地'),
+                  title: `${fromZoneTxt} → ${t('將', '将')}「${cName}」${t('送去墓地', '送去墓地')}`
+                }
+              };
+            }
+            pushLog(`「${cName}」${t('送去墓地', '送去墓地')}`);
+            if ((Number(m.reason || 0) & 0x1) !== 0) {
+              return {
+                beatMs: Math.round(eventBeatMs * 0.78),
+                coalesceKey: `destroy:${ownerSide}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: t('卡片破壞', '卡片破坏'),
+                  title: `「${cName}」${t('被破壞送去墓地！', '被破坏送去墓地！')}`
+                }
+              };
+            }
+          }
+
+          // 3. 加入手牌／彈回手牌
+          if (toLoc === OcgLocation.HAND && m.card > 0) {
+            const isPubHandAdd =
+              ownerSide === 0 ||
+              fromLoc === OcgLocation.GRAVE ||
+              fromLoc === OcgLocation.REMOVED ||
+              fromLoc === OcgLocation.MZONE ||
+              fromLoc === OcgLocation.SZONE ||
+              (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0;
+            if (isPubHandAdd) {
+              const cName = getCardNameByCode(m.card);
+              const verb = (fromLoc === OcgLocation.MZONE || fromLoc === OcgLocation.SZONE)
+                ? t('返回手牌', '返回手卡')
+                : t('加入手牌', '加入手卡');
+              pushLog(`[${getPlayerName(ownerSide)}] ${fromZoneTxt} → ${t('將', '将')}「${cName}」${verb}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.82),
+                coalesceKey: `to_hand:${ownerSide}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: verb,
+                  title: `[${getPlayerName(ownerSide)}] ${fromZoneTxt} →「${cName}」${verb}`
+                }
+              };
+            }
+          }
+
+          // 4. 返回牌組／返回額外牌組
+          if ((toLoc === OcgLocation.DECK || toLoc === OcgLocation.EXTRA) && fromLoc !== toLoc && m.card > 0) {
+            const isPubDeckRet =
+              ownerSide === 0 ||
+              fromLoc === OcgLocation.GRAVE ||
+              fromLoc === OcgLocation.REMOVED ||
+              (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0;
+            if (isPubDeckRet) {
+              const cName = getCardNameByCode(m.card);
+              const dstLbl = toLoc === OcgLocation.EXTRA ? t('返回額外', '返回额外') : t('返回牌組', '返回卡组');
+              pushLog(`${fromZoneTxt} →「${cName}」${dstLbl}`);
+              return {
+                beatMs: Math.round(eventBeatMs * 0.72),
+                coalesceKey: `to_deck:${ownerSide}:${toLoc}`,
+                cardName: cName,
+                spotlight: {
+                  kind: ownerSide === 1 ? 'opp' : 'self',
+                  code: m.card,
+                  badge: dstLbl,
+                  title: `${fromZoneTxt} →「${cName}」${dstLbl}`
+                }
+              };
             }
           }
         }
@@ -1323,23 +1938,655 @@
     }
   }
 
-  // ================= 玩家互動等待機制 =================
-  function waitForPlayerDecision(sessionId, promptSpec) {
+  // ================= 玩家互動等待機制與 P2P 房間狀態同步 =================
+  function buildMaskedCardClone(rawInst, flip, isSpectatorViewer) {
+    const flipSide = (s) => (s === 0 || s === 1) ? (flip ? 1 - s : s) : s;
+    const viewerCtrl = flipSide(rawInst.controller);
+    const viewerOwner = flipSide(rawInst.owner);
+    const viewerSlot = rawInst.zone === 'emz'
+      ? (flip ? 1 - rawInst.slotIndex : rawInst.slotIndex)
+      : rawInst.slotIndex;
+
+    let canSee = false;
+    if (!isSpectatorViewer && viewerCtrl === 0 && rawInst.zone !== 'deck') {
+      canSee = true;
+    } else if (rawInst.isPublic) {
+      canSee = true;
+    } else if (rawInst.zone === 'hand' || rawInst.zone === 'deck') {
+      canSee = false;
+    } else if (rawInst.zone === 'extra' && !rawInst.extraFaceUp) {
+      canSee = false;
+    } else if (!rawInst.isFaceUp && ['mmz', 'emz', 'stz', 'field', 'banished'].includes(rawInst.zone)) {
+      canSee = false;
+    } else {
+      canSee = true;
+    }
+
+    if (canSee) {
+      return {
+        ...rawInst,
+        controller: viewerCtrl,
+        owner: viewerOwner,
+        slotIndex: viewerSlot,
+        overlays: Array.isArray(rawInst.overlays) ? rawInst.overlays.slice() : []
+      };
+    }
+
+    return {
+      instanceId: rawInst.instanceId,
+      cardId: 0,
+      aliasId: 0,
+      owner: viewerOwner,
+      controller: viewerCtrl,
+      ocgController: rawInst.ocgController,
+      ocgLocation: rawInst.ocgLocation,
+      ocgSequence: rawInst.ocgSequence,
+      ocgPosition: rawInst.ocgPosition,
+      zone: rawInst.zone,
+      slotIndex: viewerSlot,
+      position: rawInst.position,
+      isFaceUp: rawInst.isFaceUp,
+      isPublic: false,
+      isToken: false,
+      type: 0,
+      isLink: false,
+      isXyz: false,
+      level: 0,
+      linkRating: 0,
+      linkMarker: 0,
+      leftScale: 0,
+      rightScale: 0,
+      atk: 0,
+      def: 0,
+      baseAtk: 0,
+      baseDef: 0,
+      overlays: [],
+      counters: 0,
+      status: 0,
+      negated: false,
+      extraFaceUp: Boolean(rawInst.extraFaceUp)
+    };
+  }
+
+  function buildMaskedSnapshotForViewer(viewerTeam, isSpectatorViewer = false) {
+    if (!duelState) return null;
+    const flip = Number(viewerTeam) !== Number(duelState.humanP);
+    const flipSide = (s) => (s === 0 || s === 1) ? (flip ? 1 - s : s) : s;
+
+    const cards = {};
+    for (const [instId, rawInst] of Object.entries(duelState.cards || {})) {
+      cards[instId] = buildMaskedCardClone(rawInst, flip, isSpectatorViewer);
+    }
+
+    const cloneSide = (p) => ({
+      lp: p.lp,
+      deckCount: p.deckCount,
+      extraFaceUpCount: p.extraFaceUpCount,
+      zones: {
+        hand: p.zones.hand.slice(),
+        mmz: p.zones.mmz.slice(),
+        stz: p.zones.stz.slice(),
+        field: p.zones.field,
+        gy: p.zones.gy.slice(),
+        banished: p.zones.banished.slice(),
+        extra: p.zones.extra.slice(),
+        deck: p.zones.deck.slice()
+      }
+    });
+
+    const players = flip
+      ? [cloneSide(duelState.players[1]), cloneSide(duelState.players[0])]
+      : [cloneSide(duelState.players[0]), cloneSide(duelState.players[1])];
+    const emz = flip ? [duelState.emz[1], duelState.emz[0]] : [duelState.emz[0], duelState.emz[1]];
+
+    const rawNames = duelState.playerNames || [getPlayerName(0), getPlayerName(1)];
+    const playerNames = flip ? [rawNames[1], rawNames[0]] : [rawNames[0], rawNames[1]];
+    const rawDeckNames = duelState.playerDeckNames || [duelState.deckName, duelState.deckName];
+    const playerDeckNames = flip ? [rawDeckNames[1], rawDeckNames[0]] : [rawDeckNames[0], rawDeckNames[1]];
+    const rawCovers = duelState.playerCoverIds || [0, 0];
+    const playerCoverIds = flip ? [rawCovers[1], rawCovers[0]] : [rawCovers[0], rawCovers[1]];
+
+    let spotlight = null;
+    if (duelState.spotlight) {
+      const sp = duelState.spotlight;
+      if (sp.privateForOcgTeam !== undefined && sp.privateForOcgTeam !== null) {
+        if (!isSpectatorViewer && Number(sp.privateForOcgTeam) === Number(viewerTeam)) {
+          spotlight = {
+            kind: 'self',
+            code: Number(sp.privateCode || sp.code || 0),
+            isBack: false,
+            badge: sp.badge,
+            title: sp.privateTitle || sp.title
+          };
+        } else {
+          spotlight = {
+            kind: isSpectatorViewer ? 'chain' : 'opp',
+            code: 0,
+            isBack: true,
+            badge: sp.badge,
+            title: sp.publicTitle || sp.title
+          };
+        }
+      } else {
+        let spKind = sp.kind;
+        if (flip && (spKind === 'self' || spKind === 'opp')) {
+          spKind = spKind === 'self' ? 'opp' : 'self';
+        }
+        spotlight = {
+          kind: spKind,
+          code: sp.code,
+          isBack: Boolean(sp.isBack),
+          badge: sp.badge,
+          title: sp.title
+        };
+      }
+    }
+
+    let waitingBannerMsg = '';
+    if (roomHostCtx && roomHostCtx.waitingOnTeam !== null && roomHostCtx.waitingOnTeam !== undefined && duelState.winner === null) {
+      if (isSpectatorViewer || Number(roomHostCtx.waitingOnTeam) !== Number(viewerTeam)) {
+        const wName = (roomHostCtx.teamNames && roomHostCtx.teamNames[roomHostCtx.waitingOnTeam]) || t('對手', '对手');
+        waitingBannerMsg = `${t('等待', '等待')}「${wName}」${t('思考與操作中...', '思考与操作中...')}`;
+      }
+    }
+
+    const ns = duelState.normalSummonUsedThisTurn || [false, false];
+    const winner = duelState.winner === null
+      ? null
+      : (duelState.winner === -1 ? -1 : flipSide(duelState.winner));
+
+    return {
+      isRoomMode: true,
+      isSpectator: Boolean(isSpectatorViewer),
+      roomCode: duelState.roomCode || (roomHostCtx ? roomHostCtx.roomCode : ''),
+      deckName: playerDeckNames[0] || duelState.deckName,
+      playerNames,
+      playerDeckNames,
+      playerCoverIds,
+      humanP: Number(viewerTeam),
+      aiP: 1 - Number(viewerTeam),
+      rawTurnOcgPlayer: duelState.rawTurnOcgPlayer ?? 0,
+      turnCountRaw: duelState.turnCountRaw,
+      turnNumber: duelState.turnNumber,
+      turnPlayer: flipSide(duelState.turnPlayer),
+      phase: duelState.phase,
+      rawPhase: duelState.rawPhase,
+      winner,
+      winReason: duelState.winReason,
+      bannerMsg: duelState.bannerMsg,
+      waitingBannerMsg,
+      chainToggle: (roomHostCtx && roomHostCtx.teamChainToggles)
+        ? (roomHostCtx.teamChainToggles[viewerTeam] || 'AUTO')
+        : duelState.chainToggle,
+      chainStack: (duelState.chainStack || []).map(l => ({
+        ...l,
+        controller: flipSide(l.controller)
+      })),
+      spotlight,
+      setTurnEntries: duelState.setTurnByLocKey ? [...duelState.setTurnByLocKey.entries()] : [],
+      lingeringCardCodes: (duelState.lingeringCardCodes || []).slice(),
+      normalSummonUsedThisTurn: flip ? [ns[1], ns[0]] : [ns[0], ns[1]],
+      activeAttack: duelState.activeAttack ? { ...duelState.activeAttack } : null,
+      cards,
+      emz,
+      players,
+      logs: (duelState.logs || []).slice(-140)
+    };
+  }
+
+  function broadcastRoomSnapshots() {
+    if (!roomHostCtx || !roomHostCtx.readyForBoardSync || !duelState) return;
+    const { localClientId, teamClientIds, spectators, sendDuelPacket } = roomHostCtx;
+    if (typeof sendDuelPacket !== 'function') return;
+
+    // 同步本機房主的等待提示文字
+    if (roomHostCtx.waitingOnTeam !== null && roomHostCtx.waitingOnTeam !== undefined && duelState.winner === null) {
+      if (duelState.isSpectator || Number(roomHostCtx.waitingOnTeam) !== Number(duelState.humanP)) {
+        const wName = (roomHostCtx.teamNames && roomHostCtx.teamNames[roomHostCtx.waitingOnTeam]) || t('對手', '对手');
+        duelState.waitingBannerMsg = `${t('等待', '等待')}「${wName}」${t('思考與操作中...', '思考与操作中...')}`;
+      } else {
+        duelState.waitingBannerMsg = '';
+      }
+    } else {
+      duelState.waitingBannerMsg = '';
+    }
+
+    for (const team of [0, 1]) {
+      const cid = teamClientIds ? teamClientIds[team] : null;
+      if (cid && cid !== localClientId) {
+        const snap = buildMaskedSnapshotForViewer(team, false);
+        sendDuelPacket(cid, { kind: 'DUEL_SNAPSHOT', state: snap });
+      }
+    }
+
+    if (Array.isArray(spectators) && spectators.length > 0) {
+      const specSnap = buildMaskedSnapshotForViewer(0, true);
+      for (const sp of spectators) {
+        if (sp && sp.clientId && sp.clientId !== localClientId) {
+          sendDuelPacket(sp.clientId, { kind: 'DUEL_SNAPSHOT', state: specSnap });
+        }
+      }
+    }
+  }
+
+  function enrichPromptSpecForRemote(promptSpec, targetTeam) {
+    return withPerspective(targetTeam, () => {
+      const pr = { ...promptSpec };
+      if (pr.kind === 'chain_prompt' && Array.isArray(pr.selects)) {
+        const anyLuaTrig = pr.selects.some(s => isSelectEntryTriggerEffect(s));
+        const hasTrigOpt = pr.selects.some((s, idx) =>
+          isSelectEntryTriggerEffect(s) || (duelState.chainStack.length === 0 && idx < (pr.speCount || 0) && Number(pr.combinedTiming || 0) === 0)
+        );
+        pr._anyLuaTrigger = anyLuaTrig;
+        pr._hasTriggerOption = hasTrigOpt;
+        pr._freeTimingDesc = describeFreeChainTiming(Number(pr.combinedTiming || 0), anyLuaTrig || hasTrigOpt);
+        pr.selects = pr.selects.map(s => ({
+          ...s,
+          _sym: decodeClauseSymFromDesc(s.description, s.code),
+          _clause: decodeFullClauseFromDesc(s.description, s.code),
+          _zTag: formatZoneShort(s.controller, s.location, s.sequence),
+          _isTrig: isSelectEntryTriggerEffect(s)
+        }));
+      } else if ((pr.kind === 'pick_cards' || pr.kind === 'pick_tribute') && Array.isArray(pr.selects)) {
+        pr.selects = pr.selects.map(c => ({
+          ...c,
+          _zTag: c.overlay_sequence !== undefined
+            ? `${formatZoneShort(c.controller, c.location, c.sequence)}·${t('素材', '素材')}`
+            : formatZoneShort(c.controller, c.location, c.sequence)
+        }));
+      } else if (pr.kind === 'pick_unselect_cards') {
+        pr.selectCards = (pr.selectCards || []).map(c => ({
+          ...c,
+          _zTag: formatZoneShort(c.controller, c.location, c.sequence)
+        }));
+        pr.unselectCards = (pr.unselectCards || []).map(c => ({
+          ...c,
+          _zTag: formatZoneShort(c.controller, c.location, c.sequence)
+        }));
+      } else if (pr.kind === 'announce_card' && ocgMod) {
+        const app = getApp();
+        const ids = [];
+        if (app && app.state && app.state.allCards) {
+          for (const c of app.state.allCards.values()) {
+            const od = readOcgCardData(c.id);
+            if (ocgMod.cardMatchesOpcode(od, pr.opcodes || [])) {
+              ids.push(c.id);
+            }
+          }
+        }
+        pr.matchingCardIds = ids;
+      }
+      return pr;
+    });
+  }
+
+  function waitForPlayerDecision(sessionId, promptSpec, targetTeam = (duelState ? duelState.humanP : 0)) {
     assertSession(sessionId);
+
+    const isRemoteTeam = Boolean(
+      roomHostCtx &&
+      roomHostCtx.teamClientIds &&
+      roomHostCtx.teamClientIds[targetTeam] &&
+      roomHostCtx.teamClientIds[targetTeam] !== roomHostCtx.localClientId
+    );
+
+    if (roomHostCtx) {
+      roomHostCtx.waitingOnTeam = Number(targetTeam);
+    }
+
+    if (isRemoteTeam) {
+      const targetClientId = roomHostCtx.teamClientIds[targetTeam];
+      currentPrompt = null;
+      promptFieldPeekMode = false;
+      floatingMenuInstId = null;
+      broadcastRoomSnapshots();
+      renderAll();
+
+      remotePromptSeq += 1;
+      const promptId = `rp_${sessionId}_${remotePromptSeq}`;
+      const remotePrompt = enrichPromptSpecForRemote(promptSpec, targetTeam);
+      const snap = buildMaskedSnapshotForViewer(targetTeam, false);
+
+      roomHostCtx.sendDuelPacket(targetClientId, {
+        kind: 'DUEL_PROMPT',
+        promptId,
+        state: snap,
+        prompt: remotePrompt
+      });
+
+      return new Promise((resolve, reject) => {
+        pendingRemotePrompt = {
+          promptId,
+          clientId: targetClientId,
+          team: Number(targetTeam),
+          resolve: (val) => {
+            if (roomHostCtx) roomHostCtx.waitingOnTeam = null;
+            resolve(val);
+          },
+          reject
+        };
+      });
+    }
+
     currentPrompt = promptSpec;
+    promptFieldPeekMode = false;
     floatingMenuInstId = null;
+    broadcastRoomSnapshots();
     renderAll();
     return new Promise((resolve, reject) => {
-      pendingUiResolver = { resolve, reject };
+      pendingUiResolver = {
+        resolve: (val) => {
+          if (roomHostCtx) roomHostCtx.waitingOnTeam = null;
+          resolve(val);
+        },
+        reject
+      };
     });
   }
 
   function resolveActivePrompt(value) {
+    if (remoteGuestBridge && currentPrompt && currentPrompt._remotePromptId) {
+      const pid = currentPrompt._remotePromptId;
+      currentPrompt = null;
+      promptFieldPeekMode = false;
+      floatingMenuInstId = null;
+      if (duelState) {
+        duelState.openIdleCmd = null;
+        duelState.openBattleCmd = null;
+        duelState.playableMap = new Map();
+        duelState.phaseResponses = null;
+      }
+      renderAll();
+      remoteGuestBridge.sendToHost({
+        type: 'PROMPT_ANSWER',
+        promptId: pid,
+        value
+      });
+      return;
+    }
     if (!pendingUiResolver) return;
     const r = pendingUiResolver;
     pendingUiResolver = null;
     currentPrompt = null;
+    promptFieldPeekMode = false;
     r.resolve(value);
+  }
+
+  function surrenderRoomTeam(loserTeam) {
+    if (!roomHostCtx || !duelState || duelState.winner !== null) return;
+    const lTeam = Number(loserTeam);
+    if (lTeam !== 0 && lTeam !== 1) return;
+    const wTeam = 1 - lTeam;
+    duelState.winner = toUiSide(wTeam);
+    const winWho = (roomHostCtx.teamNames && roomHostCtx.teamNames[wTeam]) || getPlayerName(duelState.winner);
+    const loseWho = (roomHostCtx.teamNames && roomHostCtx.teamNames[lTeam]) || getPlayerName(1 - duelState.winner);
+    duelState.winReason = `${winWho} ${t('獲勝', '获胜')}！（${loseWho}：${t('宣言投降', '宣言投降')}）`;
+    pushLog(`=== ${duelState.winReason} ===`, 'system');
+    roomHostCtx.waitingOnTeam = null;
+    currentPrompt = null;
+    duelState.openIdleCmd = null;
+    duelState.openBattleCmd = null;
+    duelState.playableMap = new Map();
+
+    if (pendingUiResolver) {
+      const r = pendingUiResolver;
+      pendingUiResolver = null;
+      r.reject(new DuelAbortedError());
+    }
+    if (pendingRemotePrompt) {
+      const rp = pendingRemotePrompt;
+      pendingRemotePrompt = null;
+      rp.reject(new DuelAbortedError());
+    }
+    destroyActiveWasmDuel();
+    broadcastRoomSnapshots();
+    renderAll();
+  }
+
+  let surrenderConfirmTimer = null;
+  let surrenderConfirmArmed = false;
+
+  function resetSurrenderArm() {
+    surrenderConfirmArmed = false;
+    if (surrenderConfirmTimer) {
+      clearTimeout(surrenderConfirmTimer);
+      surrenderConfirmTimer = null;
+    }
+  }
+
+  function handleSurrenderClick(forceImmediate = false) {
+    if (!duelState || !duelState.isRoomMode || duelState.isSpectator || duelState.winner !== null) return;
+    if (!forceImmediate && !surrenderConfirmArmed) {
+      surrenderConfirmArmed = true;
+      const btn = document.getElementById('mddBtnSurrender');
+      if (btn) btn.textContent = t('確認投降？', '确认投降？');
+      if (surrenderConfirmTimer) clearTimeout(surrenderConfirmTimer);
+      surrenderConfirmTimer = setTimeout(() => {
+        surrenderConfirmArmed = false;
+        const b = document.getElementById('mddBtnSurrender');
+        if (b) b.textContent = t('投降', '投降');
+      }, 3600);
+      return;
+    }
+    resetSurrenderArm();
+    if (roomHostCtx) {
+      surrenderRoomTeam(duelState.humanP);
+    } else if (remoteGuestBridge) {
+      remoteGuestBridge.sendToHost({ type: 'SURRENDER' });
+    }
+  }
+
+  function handleExitButtonClick() {
+    resetSurrenderArm();
+    if (roomHostCtx) {
+      const cb = roomHostCtx.onReturnToRoom;
+      const summary = duelState && duelState.winReason ? duelState.winReason : '';
+      roomHostCtx = null;
+      closeDuelMode();
+      if (typeof cb === 'function') cb(summary);
+      return;
+    }
+    if (remoteGuestBridge) {
+      const cb = remoteGuestBridge.onReturnToRoom;
+      remoteGuestBridge = null;
+      closeDuelMode();
+      if (typeof cb === 'function') cb();
+      return;
+    }
+    closeDuelMode();
+  }
+
+  function receiveRoomClientPacket(fromClientId, payload) {
+    if (!roomHostCtx || !payload) return;
+    if (payload.type === 'PROMPT_ANSWER') {
+      if (
+        pendingRemotePrompt &&
+        pendingRemotePrompt.clientId === fromClientId &&
+        pendingRemotePrompt.promptId === payload.promptId
+      ) {
+        const rp = pendingRemotePrompt;
+        pendingRemotePrompt = null;
+        rp.resolve(payload.value);
+      }
+      return;
+    }
+
+    if (payload.type === 'SET_CHAIN_TOGGLE') {
+      const mode = ['AUTO', 'ON', 'OFF'].includes(payload.mode) ? payload.mode : 'AUTO';
+      for (const team of [0, 1]) {
+        if (roomHostCtx.teamClientIds && roomHostCtx.teamClientIds[team] === fromClientId) {
+          roomHostCtx.teamChainToggles[team] = mode;
+        }
+      }
+      return;
+    }
+
+    if (payload.type === 'SURRENDER') {
+      if (!roomHostCtx.teamClientIds) return;
+      if (roomHostCtx.teamClientIds[0] === fromClientId) {
+        surrenderRoomTeam(0);
+      } else if (roomHostCtx.teamClientIds[1] === fromClientId) {
+        surrenderRoomTeam(1);
+      }
+    }
+  }
+
+  function sendFullSnapshotToSpectator(clientId) {
+    if (!roomHostCtx || !clientId || typeof roomHostCtx.sendDuelPacket !== 'function') return;
+    if (!roomHostCtx.spectators.some(s => s.clientId === clientId)) {
+      roomHostCtx.spectators.push({ clientId, name: '' });
+    }
+    if (roomHostCtx.readyForBoardSync && duelState) {
+      const specSnap = buildMaskedSnapshotForViewer(0, true);
+      roomHostCtx.sendDuelPacket(clientId, { kind: 'DUEL_SNAPSHOT', state: specSnap });
+    } else if (roomHostCtx.lastLoadingPayload) {
+      roomHostCtx.sendDuelPacket(clientId, {
+        ...roomHostCtx.lastLoadingPayload,
+        isSpectator: true
+      });
+    }
+  }
+
+  function mountRemoteDuelWindowIfNeeded() {
+    const app = getApp();
+    if (app && typeof app.closeDeckDrawer === 'function') app.closeDeckDrawer();
+    if (window.ygoSimulator && typeof window.ygoSimulator.close === 'function') {
+      window.ygoSimulator.close();
+    }
+    const root = document.getElementById('mdDuelRoot');
+    if (!root) return false;
+    if (!isOpen) {
+      isOpen = true;
+      root.classList.add('active');
+      root.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+    }
+    ensureDuelShellMounted();
+    return true;
+  }
+
+  function hydrateRemoteSnapshotIntoDuelState(snap) {
+    if (!snap) return;
+    const locToInstId = new Map();
+    for (const inst of Object.values(snap.cards || {})) {
+      if (inst && inst.ocgController !== undefined) {
+        locToInstId.set(makeLocKey(inst.ocgController, inst.ocgLocation, inst.ocgSequence, -1), inst.instanceId);
+      }
+    }
+    const prevChainToggle = duelState && duelState.isRoomMode ? duelState.chainToggle : null;
+    duelState = {
+      ...snap,
+      chainToggle: prevChainToggle || snap.chainToggle || 'AUTO',
+      locToInstId,
+      setTurnByLocKey: new Map(snap.setTurnEntries || []),
+      openIdleCmd: null,
+      openBattleCmd: null,
+      playableMap: new Map(),
+      phaseResponses: null
+    };
+    if (selectedInstId && !duelState.cards[selectedInstId]) {
+      if (lastInspectedCode > 0) {
+        previewCardCode = lastInspectedCode;
+        selectedInstId = null;
+      } else {
+        selectedInstId = (duelState.players[0] && duelState.players[0].zones.hand[0]) || null;
+      }
+    } else if (!selectedInstId && !previewCardCode && !duelState.isSpectator) {
+      selectedInstId = (duelState.players[0] && duelState.players[0].zones.hand[0]) || null;
+    }
+  }
+
+  function applyRemoteHostPacket(payload, guestBridge) {
+    if (!payload) return;
+    remoteGuestBridge = guestBridge || remoteGuestBridge;
+    roomHostCtx = null;
+    if (!mountRemoteDuelWindowIfNeeded()) return;
+
+    if (payload.kind === 'DUEL_LOADING') {
+      const sInfo = payload.selfInfo || { name: getPlayerName(0), deckName: '', aceCardId: 0, mainTotal: 0, extraTotal: 0 };
+      const oInfo = payload.oppInfo || { name: t('對手', '对手'), deckName: '', aceCardId: 0, mainTotal: 0, extraTotal: 0 };
+      if (!duelState || !duelState.isRoomMode) {
+        duelState = createInitialDuelState(sInfo.deckName, 0);
+      }
+      duelState.isRoomMode = true;
+      duelState.isSpectator = Boolean(payload.isSpectator);
+      duelState.roomCode = payload.roomCode || '';
+      duelState.playerNames = [sInfo.name, oInfo.name];
+      duelState.playerDeckNames = [sInfo.deckName, oInfo.deckName];
+      duelState.playerCoverIds = [sInfo.aceCardId, oInfo.aceCardId];
+      currentPrompt = {
+        kind: 'loading_wasm',
+        pct: payload.pct || 10,
+        isRoomMode: true,
+        isSpectator: Boolean(payload.isSpectator),
+        selfInfo: sInfo,
+        oppInfo: oInfo
+      };
+      renderAll();
+      return;
+    }
+
+    if (payload.kind === 'DUEL_COIN_WAIT') {
+      if (!duelState) duelState = createInitialDuelState('', 0);
+      duelState.isRoomMode = true;
+      duelState.isSpectator = Boolean(payload.isSpectator);
+      duelState.roomCode = payload.roomCode || duelState.roomCode || '';
+      currentPrompt = {
+        kind: 'coin_toss_wait',
+        winnerName: payload.winnerName || t('對手', '对手')
+      };
+      renderAll();
+      return;
+    }
+
+    if (payload.kind === 'DUEL_COIN_PROMPT') {
+      if (!duelState) duelState = createInitialDuelState('', 0);
+      duelState.isRoomMode = true;
+      duelState.isSpectator = false;
+      duelState.roomCode = payload.roomCode || duelState.roomCode || '';
+      currentPrompt = {
+        kind: 'coin_toss',
+        isRoomMode: true,
+        playerWonCoin: true,
+        opponentName: payload.opponentName || t('對手', '对手'),
+        _remotePromptId: payload.promptId
+      };
+      renderAll();
+      return;
+    }
+
+    if (payload.kind === 'DUEL_SNAPSHOT') {
+      hydrateRemoteSnapshotIntoDuelState(payload.state);
+      // 若勝負已分或目前沒有尚未送出的本機決策視窗，清除舊 prompt
+      if (duelState.winner !== null || !(currentPrompt && currentPrompt._remotePromptId)) {
+        currentPrompt = null;
+        promptFieldPeekMode = false;
+      }
+      renderAll();
+      return;
+    }
+
+    if (payload.kind === 'DUEL_PROMPT') {
+      if (payload.state) {
+        hydrateRemoteSnapshotIntoDuelState(payload.state);
+      }
+      const pr = { ...payload.prompt, _remotePromptId: payload.promptId };
+      promptFieldPeekMode = false;
+      floatingMenuInstId = null;
+      if (pr.kind === 'board_idle') {
+        duelState.openIdleCmd = pr.openIdleCmd || { to_bp: false, to_ep: true };
+        duelState.openBattleCmd = null;
+        duelState.playableMap = new Map(pr.playableEntries || []);
+        duelState.phaseResponses = pr.phaseResponses || null;
+      } else if (pr.kind === 'board_battle') {
+        duelState.openBattleCmd = pr.openBattleCmd || { to_m2: true, to_ep: true };
+        duelState.openIdleCmd = null;
+        duelState.playableMap = new Map(pr.playableEntries || []);
+        duelState.phaseResponses = pr.phaseResponses || null;
+      }
+      currentPrompt = pr;
+      renderAll();
+    }
   }
 
   // 將 SELECT_IDLECMD 與 SELECT_BATTLECMD 轉換為場上/手牌/墓地/額外每張卡的可點選選單！
@@ -1548,7 +2795,7 @@
       }
 
       case OcgMessageType.SELECT_IDLECMD: {
-        await sleep(sessionId, Math.min(aiDelayMs, 380));
+        await sleep(sessionId, aiDelayMs);
         duelState.aiPhaseActionCount += 1;
         const tooManyActions = duelState.aiPhaseActionCount > 22;
 
@@ -1686,7 +2933,7 @@
       }
 
       case OcgMessageType.SELECT_BATTLECMD: {
-        await sleep(sessionId, Math.min(aiDelayMs, 360));
+        await sleep(sessionId, Math.round(aiDelayMs * 0.9));
         if (msg.attacks && msg.attacks.length > 0) {
           const humanMonsters = Object.values(duelState.cards).filter(c => c.controller === 0 && (c.zone === 'mmz' || c.zone === 'emz'));
           for (let i = 0; i < msg.attacks.length; i++) {
@@ -1719,20 +2966,44 @@
         if (msg.forced) {
           return { type: OcgResponseType.SELECT_CHAIN, index: 0 };
         }
+        // 若可發動清單中包含誘發效果 (含同時誘發 SEGOC CL1/CL2)，電腦一律優先發動誘發效果！
+        const trigIdx = msg.selects.findIndex(s => isSelectEntryTriggerEffect(s));
+        if (trigIdx >= 0) {
+          await sleep(sessionId, Math.round(aiDelayMs * 0.55));
+          return { type: OcgResponseType.SELECT_CHAIN, index: trigIdx };
+        }
+
         const topLink = duelState.chainStack[duelState.chainStack.length - 1];
         if (topLink) {
           // 電腦不會無故連鎖康自己的效果；當玩家發動效果時立即精準連鎖！
           if (topLink.controller === 0) {
-            await sleep(sessionId, Math.min(aiDelayMs, 260));
+            await sleep(sessionId, Math.round(aiDelayMs * 0.68));
             return { type: OcgResponseType.SELECT_CHAIN, index: 0 };
           }
           return { type: OcgResponseType.SELECT_CHAIN, index: null };
         }
-        // 自由時點：在玩家的回合遇到關鍵階段結束 / 召喚 / 攻擊時發動蓋牌或二速效果
+
+        const combinedTiming = (Number(msg.hint_timing || 0) | Number(msg.hint_timing_other || 0)) >>> 0;
+        // 在電腦自己的回合，若有精準匹配事件時點的效果 (spe_count > 0 或 SEGOC combinedTiming === 0)，發動前 spe_count 個匹配項
+        if (duelState.turnPlayer === 1 && (msg.spe_count > 0 || combinedTiming === 0)) {
+          const limit = msg.spe_count > 0 ? msg.spe_count : msg.selects.length;
+          for (let i = 0; i < Math.min(limit, msg.selects.length); i++) {
+            const s = msg.selects[i];
+            const k = `ch_self:${s.code}:${String(s.description)}`;
+            if ((duelState.aiUsedActKeys.get(k) || 0) < 1) {
+              duelState.aiUsedActKeys.set(k, 1);
+              await sleep(sessionId, Math.round(aiDelayMs * 0.6));
+              return { type: OcgResponseType.SELECT_CHAIN, index: i };
+            }
+          }
+        }
+
+        // 自由時點：在玩家的回合遇到關鍵階段結束 / 召喚 / 攻擊時發動蓋牌陷阱或二速效果 (同時檢查 hint_timing 與 hint_timing_other！)
         if (duelState.turnPlayer === 0) {
+          const hasSetTrap = msg.selects.some(s => s.location === OcgLocation.SZONE);
           const goodTiming =
-            msg.spe_count > 0 &&
-            ((msg.hint_timing & (OcgHintTiming.MAIN_END | OcgHintTiming.BATTLE_START | OcgHintTiming.ATTACK | OcgHintTiming.SPSUMMON | OcgHintTiming.SUMMON | OcgHintTiming.END_PHASE)) !== 0 ||
+            (msg.spe_count > 0 || hasSetTrap) &&
+            ((combinedTiming & (OcgHintTiming.MAIN_END | OcgHintTiming.BATTLE_START | OcgHintTiming.ATTACK | OcgHintTiming.SPSUMMON | OcgHintTiming.SUMMON | OcgHintTiming.END_PHASE | OcgHintTiming.CHAIN_END)) !== 0 ||
               duelState.rawPhase === OcgPhase.MAIN1 ||
               duelState.rawPhase === OcgPhase.BATTLE_START ||
               duelState.rawPhase === OcgPhase.END);
@@ -1745,7 +3016,7 @@
               const s = msg.selects[pick];
               const k = `ch:${s.code}:${String(s.description)}`;
               duelState.aiUsedActKeys.set(k, 1);
-              await sleep(sessionId, Math.min(aiDelayMs, 260));
+              await sleep(sessionId, Math.round(aiDelayMs * 0.68));
               return { type: OcgResponseType.SELECT_CHAIN, index: pick };
             }
           }
@@ -1932,96 +3203,278 @@
   }
 
   // ================= 玩家互動訊息處理器 (Human UI Prompts) =================
-  function shouldPromptHumanChain(msg) {
+  function isSelectEntryTriggerEffect(s) {
+    if (!s) return false;
+    const code = Number(s.code || 0);
+    const d = typeof s.description === 'bigint' ? s.description : BigInt(s.description || 0);
+    if (d >= 1048576n) {
+      const descCode = Number(d >> 20n) || code;
+      const idx = Number(d & 0xfffffn);
+      const cardMap = luaDescCache.get(descCode);
+      if (cardMap && cardMap.has(idx) && cardMap.get(idx).isTrigger) {
+        return true;
+      }
+    }
+    const info = luaCardTriggerInfo.get(code);
+    if (info && info.hasTrigger && !info.hasQuick) return true;
+    if (d < 1048576n && info && info.hasTrigger) return true;
+    return false;
+  }
+
+  function resolveTriggerSubDesc(code, rawDescBig, location = 0) {
+    const raw = decodeDescriptionBigInt(rawDescBig, code);
+    if (raw && !raw.includes('%ls') && !raw.includes('%d')) {
+      return raw;
+    }
+    const { OcgLocation } = ocgMod;
+    const meta = getCardMeta(code);
+    if (meta) {
+      const txt = isTw() ? meta.zh_tw.desc : meta.zh_cn.desc;
+      if (txt) {
+        const lines = txt.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        let locMatch = null;
+        if (location === OcgLocation.MZONE) {
+          locMatch = lines.find(l => /(召喚|召唤|特殊召喚|特殊召唤|反轉|反转)/.test(l) && /(發動|发动)/.test(l) && !/(把這張卡抽到|把这张卡抽到)/.test(l));
+        } else if (location === OcgLocation.HAND) {
+          locMatch = lines.find(l => /(抽到|手牌|手卡)/.test(l) && /(發動|发动)/.test(l));
+        } else if (location === OcgLocation.GRAVE) {
+          locMatch = lines.find(l => /墓地/.test(l) && /(發動|发动)/.test(l));
+        } else if (location === OcgLocation.REMOVED) {
+          locMatch = lines.find(l => /除外/.test(l) && /(發動|发动)/.test(l));
+        }
+        if (locMatch) return locMatch;
+        const trigLine = lines.find(l => /[時場合].*(發動|发动)/.test(l)) || lines[0] || '';
+        if (trigLine) return trigLine;
+      }
+    }
+    return t('滿足誘發條件，可選擇是否發動此誘發效果。', '满足诱发条件，可选择是否发动此诱发效果。');
+  }
+
+  function describeFreeChainTiming(combinedTiming, hasTrigger = false) {
+    if (!ocgMod) return t('目前處於可發動陷阱／二速效果的時點！', '目前处于可发动陷阱／二速效果的时点！');
+    const { OcgHintTiming } = ocgMod;
+    if (hasTrigger && combinedTiming === 0) return t('滿足誘發條件（可發動誘發效果／自排同時誘發連鎖）！', '满足诱发条件（可发动诱发效果／自排同时诱发连锁）！');
+    if (combinedTiming & (OcgHintTiming.DRAW | OcgHintTiming.TOHAND)) {
+      return hasTrigger
+        ? t('抽牌／加入手牌誘發時點！', '抽卡／加入手卡诱发时点！')
+        : t('抽牌／卡片加入手牌後時點！', '抽卡／卡片加入手卡后时点！');
+    }
+    if (combinedTiming & OcgHintTiming.ATTACK) return t('怪獸宣言攻擊時！', '怪兽宣言攻击时！');
+    if (combinedTiming & (OcgHintTiming.DAMAGE_STEP | OcgHintTiming.DAMAGE_CAL)) return t('戰鬥傷害步驟時點！', '战斗伤害步骤时点！');
+    if (combinedTiming & OcgHintTiming.SPSUMMON) return t('怪獸特殊召喚成功時！', '怪兽特殊召唤成功时！');
+    if (combinedTiming & OcgHintTiming.SUMMON) return t('怪獸通常召喚成功時！', '怪兽通常召唤成功时！');
+    if (combinedTiming & OcgHintTiming.FLIPSUMMON) return t('怪獸反轉召喚成功時！', '怪兽反转召唤成功时！');
+    if (combinedTiming & OcgHintTiming.TOGRAVE) return t('卡片送去墓地時點！', '卡片送去墓地时点！');
+    if (combinedTiming & OcgHintTiming.REMOVE) return t('卡片除外時點！', '卡片除外时点！');
+    if (combinedTiming & OcgHintTiming.DESTROY) return t('卡片被破壞時點！', '卡片被破坏时点！');
+    if (combinedTiming & OcgHintTiming.MAIN_END) return t('主要階段結束前！', '主要阶段结束前！');
+    if (combinedTiming & OcgHintTiming.BATTLE_START) return t('進入戰鬥階段時！', '进入战斗阶段时！');
+    if (combinedTiming & OcgHintTiming.BATTLE_END) return t('戰鬥階段結束前！', '战斗阶段结束前！');
+    if (combinedTiming & OcgHintTiming.END_PHASE) return t('結束階段時點！', '结束阶段时点！');
+    if (combinedTiming & OcgHintTiming.STANDBY_PHASE) return t('準備階段時點！', '准备阶段时点！');
+    if (combinedTiming & OcgHintTiming.CHAIN_END) return t('連鎖效果處理完畢後！', '连锁效果处理完毕后！');
+    if (combinedTiming & (OcgHintTiming.MSET | OcgHintTiming.SSET)) return t('卡片覆蓋成功後！', '卡片盖放成功后！');
+    if (combinedTiming === 0) return t('誘發效果／事件時點確認！', '诱发效果／事件时点确认！');
+    return t('目前處於可發動陷阱／二速效果的時點！', '目前处于可发动陷阱／二速效果的时点！');
+  }
+
+  function shouldPromptHumanChain(msg, targetTeam = (duelState ? duelState.humanP : 0)) {
     if (!msg.selects || msg.selects.length === 0) return false;
     if (msg.forced) return true;
-    const mode = duelState.chainToggle;
+    const mode = (roomHostCtx && roomHostCtx.teamChainToggles)
+      ? (roomHostCtx.teamChainToggles[targetTeam] || 'AUTO')
+      : duelState.chainToggle;
+    const hasTriggerEntry = msg.selects.some(s => isSelectEntryTriggerEffect(s));
+    // 即使在 OFF 模式下，若玩家有「自身誘發效果」(非二速自由連鎖) 仍應詢問，除非玩家明確不想連鎖；在 AUTO/ON 下誘發效果 100% 必跳出！
     if (mode === 'OFF') return false;
     if (mode === 'ON') return true;
 
-    // Master Duel 標準 AUTO 模式邏輯：
-    // 1. 若目前已有連鎖正在堆疊：僅在最新一環是「對手 (電腦(自己))」發動時詢問玩家 (不打擾玩家自排連鎖；需自排可切 ON)
-    if (duelState.chainStack.length > 0) {
+    const { OcgHintTiming, OcgPhase, OcgLocation, OcgPosition } = ocgMod;
+    const combinedTiming = (Number(msg.hint_timing || 0) | Number(msg.hint_timing_other || 0)) >>> 0;
+    const oppTeam = 1 - Number(targetTeam);
+    // 檢查可發動清單中是否包含我方魔陷區覆蓋的陷阱卡或速攻魔法！
+    const hasSetSpellTrap = msg.selects.some(
+      s => s.location === OcgLocation.SZONE && (Number(s.position || 0) & OcgPosition.FACEDOWN) !== 0
+    );
+
+    // 1. 目前正在構成連鎖堆疊中：
+    //    - 只要最新一環是對手發動/連鎖，或本串連鎖中有對手參與，一律跳出詢問玩家要不要接連鎖！
+    //    - 若包含同時誘發效果 (SEGOC CL2+) 或特定連鎖誘發 (spe_count > 0)，必須跳出讓玩家自排連鎖！
+    //    - 若我方場上有可連鎖發動的蓋牌陷阱／蓋牌速攻，也跳出詢問方便玩家自排組合技！
+    if (duelState.chainStack.length > 0 || duelState.lastChainingInfo) {
       const top = duelState.chainStack[duelState.chainStack.length - 1];
-      return top.controller === 1;
+      if (top && top.ocgTriggerController === oppTeam) return true;
+      if (duelState.lastChainingInfo && Number(duelState.lastChainingInfo.ocgController) === oppTeam) return true;
+      if (duelState.chainStack.some(l => l.ocgTriggerController === oppTeam)) return true;
+      if (hasTriggerEntry) return true;
+      if (hasSetSpellTrap) return true;
+      return false;
     }
 
-    // 2. 自由連鎖時點：若在對手的回合，於主要階段結束 / 召喚 / 特召 / 攻擊 / 戰階 / 結束階段或卡片建議時點詢問
-    const { OcgHintTiming, OcgPhase } = ocgMod;
-    if (duelState.turnPlayer === 1) {
-      if (msg.spe_count > 0) return true;
-      const keyMask =
+    // 2. 任何回合（包含我方抽牌階段、主要階段、戰鬥階段、對方回合）：
+    //    只要包含「誘發效果」(如抽到時特召、召喚/特召成功誘發、送墓/除外誘發、同時誘發 SEGOC) 或特定事件匹配 (spe_count > 0)，100% 立即跳出！
+    if (hasTriggerEntry || msg.spe_count > 0 || combinedTiming === 0) {
+      return true;
+    }
+
+    // 3. 自由連鎖 / 事件處理後時點：若在對手的回合
+    //    注意 ygopro-core 中非回合玩家的對手階段/召喚/攻擊時點存放在 hint_timing_other，必須合併位元判斷！
+    const isOppTurn = Number(duelState.rawTurnOcgPlayer ?? 0) !== Number(targetTeam);
+    if (isOppTurn) {
+      if (hasSetSpellTrap && combinedTiming !== OcgHintTiming.DRAW_PHASE) return true;
+      const oppTurnMask =
+        OcgHintTiming.STANDBY_PHASE |
         OcgHintTiming.MAIN_END |
         OcgHintTiming.BATTLE_START |
+        OcgHintTiming.BATTLE_PHASE |
+        OcgHintTiming.BATTLE_STEP_END |
         OcgHintTiming.BATTLE_END |
         OcgHintTiming.END_PHASE |
         OcgHintTiming.SUMMON |
         OcgHintTiming.SPSUMMON |
         OcgHintTiming.FLIPSUMMON |
+        OcgHintTiming.MSET |
+        OcgHintTiming.SSET |
+        OcgHintTiming.POS_CHANGE |
         OcgHintTiming.ATTACK |
-        OcgHintTiming.DAMAGE_STEP;
-      return (msg.hint_timing & keyMask) !== 0;
+        OcgHintTiming.DAMAGE_STEP |
+        OcgHintTiming.DAMAGE_CAL |
+        OcgHintTiming.CHAIN_END |
+        OcgHintTiming.DESTROY |
+        OcgHintTiming.REMOVE |
+        OcgHintTiming.TOHAND |
+        OcgHintTiming.TODECK |
+        OcgHintTiming.TOGRAVE;
+      return (combinedTiming & oppTurnMask) !== 0;
     }
 
-    // 3. 在玩家自己的回合：主要階段已有自由操作權；僅在戰鬥階段自由時點詢問速攻/二速效果
+    // 4. 在玩家自己的回合：
+    //    - 若場上有滿足時點的蓋牌陷阱／速攻，於召喚、特召、連鎖結束、戰階、主要結束或回合結束時詢問！
+    if (hasSetSpellTrap) {
+      const selfTrapMask =
+        OcgHintTiming.SUMMON |
+        OcgHintTiming.SPSUMMON |
+        OcgHintTiming.FLIPSUMMON |
+        OcgHintTiming.CHAIN_END |
+        OcgHintTiming.MAIN_END |
+        OcgHintTiming.BATTLE_START |
+        OcgHintTiming.ATTACK |
+        OcgHintTiming.DAMAGE_STEP |
+        OcgHintTiming.BATTLE_END |
+        OcgHintTiming.END_PHASE;
+      if ((combinedTiming & selfTrapMask) !== 0) return true;
+    }
+
+    //    - 手牌/場上怪獸二速效果：主要階段可直接在盤面自由點擊；於戰鬥階段與結束階段自動詢問
     if (
       duelState.rawPhase === OcgPhase.BATTLE_START ||
       duelState.rawPhase === OcgPhase.BATTLE_STEP ||
       duelState.rawPhase === OcgPhase.DAMAGE ||
-      duelState.rawPhase === OcgPhase.BATTLE
+      duelState.rawPhase === OcgPhase.BATTLE ||
+      duelState.rawPhase === OcgPhase.END
     ) {
-      return msg.spe_count > 0 || (msg.hint_timing & OcgHintTiming.ATTACK) !== 0;
+      return (combinedTiming & (OcgHintTiming.ATTACK | OcgHintTiming.END_PHASE)) !== 0;
     }
     return false;
   }
 
-  async function computeHumanResponse(sessionId, msg) {
-    const { OcgMessageType, OcgResponseType, OcgPosition } = ocgMod;
+  async function computeHumanResponse(sessionId, msg, targetTeam = duelState.humanP) {
+    const { OcgMessageType, OcgResponseType, OcgPosition, SelectIdleCMDAction, SelectBattleCMDAction } = ocgMod;
+    const isLocalHostPlayer = !roomHostCtx || (
+      roomHostCtx.teamClientIds &&
+      roomHostCtx.teamClientIds[targetTeam] === roomHostCtx.localClientId &&
+      !duelState.isSpectator
+    );
 
     switch (msg.type) {
       case OcgMessageType.SELECT_IDLECMD: {
-        duelState.openIdleCmd = msg;
-        duelState.openBattleCmd = null;
-        duelState.playableMap = buildPlayableMapFromIdleCmd(msg);
-        const resp = await waitForPlayerDecision(sessionId, { kind: 'board_idle' });
+        duelState.spotlight = null;
+        duelState.bannerMsg = formatCurrentPhaseBanner();
+        const pMap = buildPlayableMapFromIdleCmd(msg);
+        const phaseResponses = {
+          BP: { type: OcgResponseType.SELECT_IDLECMD, action: SelectIdleCMDAction.TO_BP, index: 0 },
+          EP: { type: OcgResponseType.SELECT_IDLECMD, action: SelectIdleCMDAction.TO_EP, index: 0 }
+        };
+        if (isLocalHostPlayer) {
+          duelState.openIdleCmd = msg;
+          duelState.openBattleCmd = null;
+          duelState.playableMap = pMap;
+          duelState.phaseResponses = phaseResponses;
+          const resp = await waitForPlayerDecision(sessionId, { kind: 'board_idle' }, targetTeam);
+          duelState.openIdleCmd = null;
+          duelState.playableMap = new Map();
+          duelState.phaseResponses = null;
+          return resp;
+        }
         duelState.openIdleCmd = null;
+        duelState.openBattleCmd = null;
         duelState.playableMap = new Map();
-        return resp;
+        return await waitForPlayerDecision(sessionId, {
+          kind: 'board_idle',
+          openIdleCmd: { to_bp: Boolean(msg.to_bp), to_ep: Boolean(msg.to_ep) },
+          playableEntries: [...pMap.entries()],
+          phaseResponses
+        }, targetTeam);
       }
 
       case OcgMessageType.SELECT_BATTLECMD: {
-        duelState.openBattleCmd = msg;
+        duelState.spotlight = null;
+        duelState.bannerMsg = formatCurrentPhaseBanner();
+        const pMap = buildPlayableMapFromBattleCmd(msg);
+        const phaseResponses = {
+          MP2: { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.TO_M2, index: 0 },
+          EP: { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.TO_EP, index: 0 }
+        };
+        if (isLocalHostPlayer) {
+          duelState.openBattleCmd = msg;
+          duelState.openIdleCmd = null;
+          duelState.playableMap = pMap;
+          duelState.phaseResponses = phaseResponses;
+          const resp = await waitForPlayerDecision(sessionId, { kind: 'board_battle' }, targetTeam);
+          duelState.openBattleCmd = null;
+          duelState.playableMap = new Map();
+          duelState.phaseResponses = null;
+          return resp;
+        }
         duelState.openIdleCmd = null;
-        duelState.playableMap = buildPlayableMapFromBattleCmd(msg);
-        const resp = await waitForPlayerDecision(sessionId, { kind: 'board_battle' });
         duelState.openBattleCmd = null;
         duelState.playableMap = new Map();
-        return resp;
+        return await waitForPlayerDecision(sessionId, {
+          kind: 'board_battle',
+          openBattleCmd: { to_m2: Boolean(msg.to_m2), to_ep: Boolean(msg.to_ep) },
+          playableEntries: [...pMap.entries()],
+          phaseResponses
+        }, targetTeam);
       }
 
       case OcgMessageType.SELECT_CHAIN: {
-        if (!shouldPromptHumanChain(msg)) {
+        if (!shouldPromptHumanChain(msg, targetTeam)) {
           return { type: OcgResponseType.SELECT_CHAIN, index: null };
         }
+        // 拉長連鎖視窗跳出前的盤面停留時間，讓玩家先看清楚剛發生的動作或對手出的牌再彈出詢問！
+        await sleep(sessionId, Math.min(720, Math.round(eventBeatMs * 0.58)));
+        const combinedTiming = (Number(msg.hint_timing || 0) | Number(msg.hint_timing_other || 0)) >>> 0;
         const pickedIndex = await waitForPlayerDecision(sessionId, {
           kind: 'chain_prompt',
           forced: msg.forced,
-          selects: msg.selects
-        });
+          speCount: Number(msg.spe_count || 0),
+          selects: msg.selects,
+          combinedTiming
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_CHAIN, index: pickedIndex };
       }
 
       case OcgMessageType.SELECT_EFFECTYN: {
         const cardName = getCardNameByCode(msg.code);
-        const desc = decodeDescriptionBigInt(msg.description, msg.code);
-        const zoneStr = formatZoneShort(msg.controller, msg.location, msg.sequence);
+        const desc = resolveTriggerSubDesc(msg.code, msg.description, msg.location);
+        const zoneStr = withPerspective(targetTeam, () => formatZoneShort(msg.controller, msg.location, msg.sequence));
         const yes = await waitForPlayerDecision(sessionId, {
           kind: 'confirm_yes_no',
           code: msg.code,
           headTitle: t('誘發 / 選發效果確認', '诱发 / 选发效果确认'),
           title: `${t('是否發動', '是否发动')}【${zoneStr}】「${cardName}」${t('的效果？', '的效果？')}`,
           subDesc: desc
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_EFFECTYN, yes: Boolean(yes) };
       }
 
@@ -2033,19 +3486,25 @@
           headTitle: t('效果適用確認', '效果适用确认'),
           title: desc || t('是否適用此效果？', '是否适用此效果？'),
           subDesc: ''
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_YESNO, yes: Boolean(yes) };
       }
 
       case OcgMessageType.SELECT_OPTION: {
-        const options = (msg.options || []).map((optBig, idx) => ({
-          idx,
-          label: decodeDescriptionBigInt(optBig) || `${t('選項', '选项')} ${idx + 1}`
-        }));
+        let sourceCode = 0;
+        const options = (msg.options || []).map((optBig, idx) => {
+          const d = typeof optBig === 'bigint' ? optBig : BigInt(optBig || 0);
+          if (!sourceCode && d >= 1048576n) sourceCode = Number(d >> 20n);
+          return {
+            idx,
+            label: decodeDescriptionBigInt(d) || `${t('選項', '选项')} ${idx + 1}`
+          };
+        });
         const chosenIdx = await waitForPlayerDecision(sessionId, {
           kind: 'pick_option',
+          code: sourceCode,
           options
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_OPTION, index: Number(chosenIdx) };
       }
 
@@ -2065,13 +3524,13 @@
           code: msg.code,
           cardName: getCardNameByCode(msg.code),
           choices
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_POSITION, position: Number(pos) };
       }
 
       case OcgMessageType.SELECT_PLACE:
       case OcgMessageType.SELECT_DISFIELD: {
-        const places = decodeSelectablePlaces(msg);
+        const places = withPerspective(targetTeam, () => decodeSelectablePlaces(msg));
         const need = Math.max(1, Number(msg.count || 1));
         if (places.length <= need) {
           return {
@@ -2097,7 +3556,7 @@
           title,
           count: need,
           places
-        });
+        }, targetTeam);
         return {
           type: msg.type === OcgMessageType.SELECT_DISFIELD ? OcgResponseType.SELECT_DISFIELD : OcgResponseType.SELECT_PLACE,
           places: pickedPlaces
@@ -2115,7 +3574,7 @@
           max: msg.max,
           canCancel: msg.can_cancel,
           selects: msg.selects
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_CARD, indicies: pickedIndicies };
       }
 
@@ -2133,7 +3592,7 @@
           canCancel: msg.can_cancel,
           selectCards: msg.select_cards || [],
           unselectCards: msg.unselect_cards || []
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: pickedIndex };
       }
 
@@ -2146,7 +3605,7 @@
           max: msg.max,
           canCancel: msg.can_cancel,
           selects: msg.selects
-        });
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_TRIBUTE, indicies: pickedIndicies };
       }
 
@@ -2155,8 +3614,9 @@
         const pickedIndicies = await waitForPlayerDecision(sessionId, {
           kind: 'pick_sum',
           title: `${baseTitle} (${t('目標等級合計', '目标等级合计')}：${msg.amount})`,
-          msg
-        });
+          msg,
+          autoSolvedIndicies: solveSelectSumIndicies(msg)
+        }, targetTeam);
         return { type: OcgResponseType.SELECT_SUM, indicies: pickedIndicies };
       }
 
@@ -2181,7 +3641,7 @@
           kind: 'pick_option',
           headTitle: t('請宣言數字', '请宣言数字'),
           options
-        });
+        }, targetTeam);
         return { type: OcgResponseType.ANNOUNCE_NUMBER, value: Number(chosenIdx) };
       }
 
@@ -2199,7 +3659,7 @@
           kind: 'pick_option',
           headTitle: t('請宣言屬性', '请宣言属性'),
           options: attrLabels.map((x, idx) => ({ idx, label: x[1], bit: x[0] }))
-        });
+        }, targetTeam);
         return { type: OcgResponseType.ANNOUNCE_ATTRIB, attributes: [attrLabels[chosenIdx][0]] };
       }
 
@@ -2218,7 +3678,7 @@
           kind: 'pick_option',
           headTitle: t('請宣言種族', '请宣言种族'),
           options: opts
-        });
+        }, targetTeam);
         return { type: OcgResponseType.ANNOUNCE_RACE, races: [opts[chosenIdx].bit] };
       }
 
@@ -2226,7 +3686,7 @@
         const pickedCode = await waitForPlayerDecision(sessionId, {
           kind: 'announce_card',
           opcodes: msg.opcodes || []
-        });
+        }, targetTeam);
         return { type: OcgResponseType.ANNOUNCE_CARD, card: Number(pickedCode) };
       }
 
@@ -2239,7 +3699,7 @@
             { idx: 2, label: t('石頭', '石头') },
             { idx: 3, label: t('布', '布') }
           ]
-        });
+        }, targetTeam);
         return { type: OcgResponseType.ROCK_PAPER_SCISSORS, value: Number(chosen) };
       }
 
@@ -2285,22 +3745,83 @@
       const messages = ocgCore.duelGetMessage(activeDuelHandle);
 
       let waitingMsg = null;
+      const rawBeats = [];
+      let clearSpotlightAfter = false;
       for (const m of messages) {
         if (m.type === OcgMessageType.RETRY) {
           console.warn('[ocgcore.wasm] Received MSG_RETRY! Aborting current response cycle.');
           toast(t('規則引擎收到不合法回應 (RETRY)，請重新選擇', '规则引擎收到不合法回应 (RETRY)，请重新选择'));
           break;
         }
-        handleEventMessage(m);
+        const beatInfo = handleEventMessage(m);
+        if (beatInfo) {
+          if (beatInfo.clearSpotlightAfter) clearSpotlightAfter = true;
+          if (beatInfo.beatMs > 0) {
+            rawBeats.push(beatInfo);
+          }
+        }
         if (WAITING_MESSAGE_TYPES.has(m.type)) {
           waitingMsg = m;
         }
       }
 
+      // 合併同批次連續相同類型的大量移動（例如強貪壺一次裡側除外 10 張），同時完整保留多段不同步驟（例如連結蘋果：公開→額外除外→捨棄→抽牌）！
+      const beats = [];
+      for (const b of rawBeats) {
+        const prev = beats[beats.length - 1];
+        if (b.coalesceKey && prev && prev.coalesceKey === b.coalesceKey && prev.spotlight && b.spotlight) {
+          prev._groupCount = (prev._groupCount || 1) + 1;
+          if (b.cardName && prev._groupNames && prev._groupNames.length < 3) {
+            prev._groupNames.push(b.cardName);
+          }
+          const cnt = prev._groupCount;
+          if (prev._groupNames && prev._groupNames.length > 0) {
+            const joined = prev._groupNames.map(n => `「${n}」`).join('、');
+            const more = cnt > prev._groupNames.length ? t(` 等 ${cnt} 張`, ` 等 ${cnt} 张`) : ` (${cnt})`;
+            prev.spotlight = {
+              ...prev.spotlight,
+              title: `${prev.spotlight.badge}：${joined}${more}`
+            };
+          } else {
+            prev.spotlight = {
+              ...prev.spotlight,
+              title: `${prev.spotlight.badge} × ${cnt}`
+            };
+          }
+        } else {
+          beats.push({
+            ...b,
+            _groupCount: 1,
+            _groupNames: b.cardName ? [b.cardName] : []
+          });
+        }
+      }
+
       syncBoardFromCore();
-      renderAll();
+
+      if (beats.length > 0 && duelState.winner === null) {
+        const scale = beats.length >= 4 ? 0.72 : (beats.length === 3 ? 0.78 : (beats.length === 2 ? 0.86 : 1));
+        for (const b of beats) {
+          assertSession(sessionId);
+          if (b.spotlight) duelState.spotlight = b.spotlight;
+          broadcastRoomSnapshots();
+          renderAll();
+          await sleep(sessionId, Math.max(45, Math.round(b.beatMs * scale)));
+        }
+        if (clearSpotlightAfter) {
+          duelState.spotlight = null;
+          broadcastRoomSnapshots();
+          renderAll();
+        }
+      } else {
+        if (clearSpotlightAfter) duelState.spotlight = null;
+        broadcastRoomSnapshots();
+        renderAll();
+      }
 
       if (duelState.winner !== null || status === OcgProcessResult.END) {
+        if (roomHostCtx) roomHostCtx.waitingOnTeam = null;
+        broadcastRoomSnapshots();
         renderAll();
         break;
       }
@@ -2308,8 +3829,10 @@
       if (waitingMsg) {
         assertSession(sessionId);
         let response = null;
-        if (waitingMsg.player === duelState.humanP) {
-          response = await computeHumanResponse(sessionId, waitingMsg);
+        if (duelState.isRoomMode) {
+          response = await computeHumanResponse(sessionId, waitingMsg, waitingMsg.player);
+        } else if (waitingMsg.player === duelState.humanP) {
+          response = await computeHumanResponse(sessionId, waitingMsg, duelState.humanP);
         } else {
           response = await computeAiResponse(sessionId, waitingMsg);
         }
@@ -2330,9 +3853,16 @@
   // ================= 啟動、關閉與新局建立 =================
   function createInitialDuelState(deckName, humanP = 0) {
     return {
+      isRoomMode: false,
+      isSpectator: false,
+      roomCode: '',
       deckName: deckName || t('當前牌組', '当前卡组'),
+      playerNames: null,
+      playerDeckNames: null,
+      playerCoverIds: null,
       humanP,
       aiP: 1 - humanP,
+      rawTurnOcgPlayer: 0,
       turnCountRaw: 0,
       turnNumber: 1,
       turnPlayer: humanP === 0 ? 0 : 1,
@@ -2341,15 +3871,20 @@
       winner: null,
       winReason: '',
       bannerMsg: '',
+      waitingBannerMsg: '',
       chainToggle: 'AUTO',
       chainStack: [],
       lastChainingInfo: null,
+      spotlight: null,
+      setTurnByLocKey: new Map(),
+      lingeringCardCodes: [],
       lastSelectHintByPlayer: { 0: 0n, 1: 0n },
       normalSummonUsedThisTurn: [false, false],
       activeAttack: null,
       openIdleCmd: null,
       openBattleCmd: null,
       playableMap: new Map(),
+      phaseResponses: null,
       aiPhaseActionCount: 0,
       aiUsedActKeys: new Map(),
       cards: {},
@@ -2387,6 +3922,11 @@
     const app = getApp();
     const psct = getPsct();
     if (!app) return;
+
+    roomHostCtx = null;
+    remoteGuestBridge = null;
+    pendingRemotePrompt = null;
+    resetSurrenderArm();
 
     const deck = opts.customDeck || app.state.deck;
     const mainCount = (deck.main || []).reduce((a, b) => a + Number(b.count || 0), 0);
@@ -2438,14 +3978,23 @@
 
   function closeDuelMode() {
     duelSessionId += 1;
+    resetSurrenderArm();
     if (pendingUiResolver) {
       pendingUiResolver.reject(new DuelAbortedError());
       pendingUiResolver = null;
     }
+    if (pendingRemotePrompt) {
+      pendingRemotePrompt.reject(new DuelAbortedError());
+      pendingRemotePrompt = null;
+    }
+    roomHostCtx = null;
+    remoteGuestBridge = null;
     destroyActiveWasmDuel();
     currentPrompt = null;
+    promptFieldPeekMode = false;
     floatingMenuInstId = null;
     zoneViewer = null;
+    lastInspectedCode = 0;
     isOpen = false;
     const root = document.getElementById('mdDuelRoot');
     if (root) {
@@ -2462,6 +4011,14 @@
   }
 
   function pickDeckAceCardId(deckObj) {
+    if (!deckObj) return 0;
+    const explicitCover = Number(deckObj.coverCardId || 0);
+    if (explicitCover > 0) return explicitCover;
+    const app = getApp();
+    if (app && typeof app.getDeckCoverCardId === 'function') {
+      const appCover = Number(app.getDeckCoverCardId(deckObj) || 0);
+      if (appCover > 0) return appCover;
+    }
     let bestId = 0;
     let bestScore = -1;
     const scan = (pool, isExtra) => {
@@ -2491,10 +4048,12 @@
     }
     destroyActiveWasmDuel();
     currentPrompt = null;
+    promptFieldPeekMode = false;
     floatingMenuInstId = null;
     zoneViewer = null;
     selectedInstId = null;
     previewCardCode = 0;
+    lastInspectedCode = 0;
 
     const app = getApp();
     const deckObj = explicitDeck || (app && app.state ? app.state.deck : { name: '', main: [], extra: [] });
@@ -2649,6 +4208,336 @@
     }
   }
 
+  // ================= P2P 線上房間雙人權威對戰與即時觀戰啟動器 =================
+  async function startRoomHostDuel(roomCfg) {
+    if (!roomCfg || !roomCfg.playerA || !roomCfg.playerB) return;
+    duelSessionId += 1;
+    const sessionId = duelSessionId;
+    resetSurrenderArm();
+    if (pendingUiResolver) {
+      pendingUiResolver.reject(new DuelAbortedError());
+      pendingUiResolver = null;
+    }
+    if (pendingRemotePrompt) {
+      pendingRemotePrompt.reject(new DuelAbortedError());
+      pendingRemotePrompt = null;
+    }
+    destroyActiveWasmDuel();
+    remoteGuestBridge = null;
+    currentPrompt = null;
+    promptFieldPeekMode = false;
+    floatingMenuInstId = null;
+    zoneViewer = null;
+    selectedInstId = null;
+    previewCardCode = 0;
+    lastInspectedCode = 0;
+
+    if (!mountRemoteDuelWindowIfNeeded()) return;
+
+    const { roomCode, localClientId, playerA, playerB, sendDuelPacket, onReturnToRoom } = roomCfg;
+    const spectators = Array.isArray(roomCfg.spectators) ? roomCfg.spectators.slice() : [];
+
+    const summarizeFighter = (p) => {
+      const d = p.deck || { name: '', main: [], extra: [] };
+      return {
+        clientId: p.clientId,
+        name: p.name || t('決鬥者', '决斗者'),
+        deckName: d.name || t('牌組', '卡组'),
+        aceCardId: pickDeckAceCardId(d),
+        mainTotal: (d.main || []).reduce((a, b) => a + Number(b.count || 0), 0),
+        extraTotal: (d.extra || []).reduce((a, b) => a + Number(b.count || 0), 0)
+      };
+    };
+
+    const infoA = summarizeFighter(playerA);
+    const infoB = summarizeFighter(playerB);
+    const hostIsA = playerA.clientId === localClientId;
+    const hostIsB = playerB.clientId === localClientId;
+    const hostPreSpectator = !hostIsA && !hostIsB;
+    const hostSelfInfo = hostIsB ? infoB : infoA;
+    const hostOppInfo = hostIsB ? infoA : infoB;
+
+    roomHostCtx = {
+      roomCode,
+      localClientId,
+      playerA,
+      playerB,
+      spectators,
+      sendDuelPacket,
+      onReturnToRoom,
+      readyForBoardSync: false,
+      waitingOnTeam: null,
+      teamClientIds: [playerA.clientId, playerB.clientId],
+      teamNames: [infoA.name, infoB.name],
+      teamChainToggles: { 0: 'AUTO', 1: 'AUTO' },
+      lastLoadingPayload: null
+    };
+
+    duelState = createInitialDuelState(hostSelfInfo.deckName, 0);
+    duelState.isRoomMode = true;
+    duelState.isSpectator = hostPreSpectator;
+    duelState.roomCode = roomCode;
+    duelState.playerNames = [hostSelfInfo.name, hostOppInfo.name];
+    duelState.playerDeckNames = [hostSelfInfo.deckName, hostOppInfo.deckName];
+    duelState.playerCoverIds = [hostSelfInfo.aceCardId, hostOppInfo.aceCardId];
+
+    const broadcastLoadingPct = (pct) => {
+      if (sessionId !== duelSessionId || !isOpen || !roomHostCtx) return;
+      const clamped = Math.max(4, Math.min(100, Math.round(pct)));
+      roomHostCtx.lastLoadingPayload = {
+        kind: 'DUEL_LOADING',
+        roomCode,
+        pct: clamped,
+        selfInfo: infoA,
+        oppInfo: infoB
+      };
+      currentPrompt = {
+        kind: 'loading_wasm',
+        pct: clamped,
+        isRoomMode: true,
+        isSpectator: hostPreSpectator,
+        selfInfo: hostSelfInfo,
+        oppInfo: hostOppInfo
+      };
+      renderPromptModal();
+
+      if (playerA.clientId !== localClientId) {
+        sendDuelPacket(playerA.clientId, {
+          kind: 'DUEL_LOADING',
+          roomCode,
+          isSpectator: false,
+          pct: clamped,
+          selfInfo: infoA,
+          oppInfo: infoB
+        });
+      }
+      if (playerB.clientId !== localClientId) {
+        sendDuelPacket(playerB.clientId, {
+          kind: 'DUEL_LOADING',
+          roomCode,
+          isSpectator: false,
+          pct: clamped,
+          selfInfo: infoB,
+          oppInfo: infoA
+        });
+      }
+      for (const sp of spectators) {
+        if (sp.clientId !== localClientId) {
+          sendDuelPacket(sp.clientId, {
+            kind: 'DUEL_LOADING',
+            roomCode,
+            isSpectator: true,
+            pct: clamped,
+            selfInfo: infoA,
+            oppInfo: infoB
+          });
+        }
+      }
+    };
+
+    try {
+      const loadStartTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      renderAll();
+      broadcastLoadingPct(8);
+
+      await ensureOcgCoreReady((_, pct) => {
+        broadcastLoadingPct(Math.min(40, pct));
+      });
+      assertSession(sessionId);
+
+      // 合併預載雙方牌組所有卡片的 Lua 腳本！
+      const combinedDeck = {
+        main: [...(playerA.deck.main || []), ...(playerB.deck.main || [])],
+        extra: [...(playerA.deck.extra || []), ...(playerB.deck.extra || [])]
+      };
+      await preloadDuelScripts(combinedDeck, (_, pct) => {
+        broadcastLoadingPct(pct);
+      });
+      assertSession(sessionId);
+
+      broadcastLoadingPct(100);
+      const elapsedMs = ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - loadStartTs;
+      await sleep(sessionId, Math.max(180, 480 - elapsedMs));
+      currentPrompt = null;
+
+      // 2. 擲硬幣決定由誰選擇先攻 / 後攻
+      const coinWinner = Math.random() < 0.5 ? playerA : playerB;
+      const coinLoser = coinWinner === playerA ? playerB : playerA;
+
+      if (coinLoser.clientId !== localClientId) {
+        sendDuelPacket(coinLoser.clientId, {
+          kind: 'DUEL_COIN_WAIT',
+          roomCode,
+          isSpectator: false,
+          winnerName: coinWinner.name
+        });
+      }
+      for (const sp of spectators) {
+        if (sp.clientId !== localClientId) {
+          sendDuelPacket(sp.clientId, {
+            kind: 'DUEL_COIN_WAIT',
+            roomCode,
+            isSpectator: true,
+            winnerName: coinWinner.name
+          });
+        }
+      }
+
+      let coinChoice = 0; // 0 = coinWinner 先攻, 1 = coinLoser 先攻
+      if (coinWinner.clientId === localClientId) {
+        coinChoice = await new Promise((resolve, reject) => {
+          currentPrompt = {
+            kind: 'coin_toss',
+            isRoomMode: true,
+            playerWonCoin: true,
+            opponentName: coinLoser.name
+          };
+          renderAll();
+          pendingUiResolver = { resolve, reject };
+        });
+      } else {
+        currentPrompt = {
+          kind: 'coin_toss_wait',
+          winnerName: coinWinner.name
+        };
+        renderAll();
+        remotePromptSeq += 1;
+        const coinPromptId = `rp_coin_${sessionId}_${remotePromptSeq}`;
+        sendDuelPacket(coinWinner.clientId, {
+          kind: 'DUEL_COIN_PROMPT',
+          roomCode,
+          promptId: coinPromptId,
+          opponentName: coinLoser.name
+        });
+        coinChoice = await new Promise((resolve, reject) => {
+          pendingRemotePrompt = {
+            promptId: coinPromptId,
+            clientId: coinWinner.clientId,
+            team: 0,
+            resolve,
+            reject
+          };
+        });
+        currentPrompt = null;
+      }
+      assertSession(sessionId);
+
+      // ygopro-core 中 team 0 固定為第一回合先攻玩家！
+      const team0Player = Number(coinChoice) === 0 ? coinWinner : coinLoser;
+      const team1Player = team0Player === playerA ? playerB : playerA;
+      const team0Info = team0Player === playerA ? infoA : infoB;
+      const team1Info = team1Player === playerA ? infoA : infoB;
+
+      let hostHumanP = 0;
+      let hostIsSpectator = false;
+      if (team0Player.clientId === localClientId) {
+        hostHumanP = 0;
+      } else if (team1Player.clientId === localClientId) {
+        hostHumanP = 1;
+      } else {
+        hostHumanP = 0;
+        hostIsSpectator = true;
+      }
+
+      roomHostCtx.teamClientIds = [team0Player.clientId, team1Player.clientId];
+      roomHostCtx.teamNames = [team0Info.name, team1Info.name];
+      roomHostCtx.teamChainToggles = { 0: 'AUTO', 1: 'AUTO' };
+
+      const uiSide0Info = hostHumanP === 0 ? team0Info : team1Info;
+      const uiSide1Info = hostHumanP === 0 ? team1Info : team0Info;
+
+      duelState = createInitialDuelState(uiSide0Info.deckName, hostHumanP);
+      duelState.isRoomMode = true;
+      duelState.isSpectator = hostIsSpectator;
+      duelState.roomCode = roomCode;
+      duelState.playerNames = [uiSide0Info.name, uiSide1Info.name];
+      duelState.playerDeckNames = [uiSide0Info.deckName, uiSide1Info.deckName];
+      duelState.playerCoverIds = [uiSide0Info.aceCardId, uiSide1Info.aceCardId];
+
+      const { OcgDuelMode, OcgLocation, OcgPosition } = ocgMod;
+      const duel = await ocgCore.createDuel({
+        flags: OcgDuelMode.MODE_MR5,
+        seed: [randomSeed64(), randomSeed64(), randomSeed64(), randomSeed64()],
+        team1: { startingLP: 8000, startingDrawCount: 5, drawCountPerTurn: 1 },
+        team2: { startingLP: 8000, startingDrawCount: 5, drawCountPerTurn: 1 },
+        cardReader: (code) => readOcgCardData(code),
+        scriptReader: ocgHasJspi
+          ? async (name) => await fetchLuaScript(name)
+          : (name) => luaMemoryCache.get(normalizeScriptName(name)) ?? '',
+        errorHandler: (type, text) => {
+          console.warn('[ocgcore lua]', type, text);
+        }
+      });
+
+      if (!duel) {
+        throw new Error('ocgcore.createDuel 初始化失敗');
+      }
+      activeDuelHandle = duel;
+
+      await ocgCore.loadScript(duel, 'constant.lua', luaMemoryCache.get('constant.lua') || '');
+      await ocgCore.loadScript(duel, 'utility.lua', luaMemoryCache.get('utility.lua') || '');
+
+      const expandIds = (pool) => {
+        const ids = [];
+        for (const item of (pool || [])) {
+          const cnt = Number(item.count || 1);
+          const cid = Number(item.id);
+          for (let i = 0; i < cnt; i++) ids.push(cid);
+        }
+        return ids;
+      };
+
+      const teamDecks = [team0Player.deck, team1Player.deck];
+      for (const team of [0, 1]) {
+        const dObj = teamDecks[team] || { main: [], extra: [] };
+        const shuffledMain = shuffleArray(expandIds(dObj.main));
+        for (const code of shuffledMain) {
+          await ocgCore.duelNewCard(duel, {
+            team,
+            duelist: 0,
+            code,
+            controller: team,
+            location: OcgLocation.DECK,
+            sequence: 0,
+            position: OcgPosition.FACEDOWN_DEFENSE
+          });
+        }
+        for (const exCode of expandIds(dObj.extra)) {
+          await ocgCore.duelNewCard(duel, {
+            team,
+            duelist: 0,
+            code: exCode,
+            controller: team,
+            location: OcgLocation.EXTRA,
+            sequence: 0,
+            position: OcgPosition.FACEDOWN_DEFENSE
+          });
+        }
+      }
+
+      pushLog(
+        `=== ${t('P2P 房間決鬥開始！', 'P2P 房间决斗开始！')} [${roomCode}] · ${t('先攻', '先攻')}：${team0Info.name} (${team0Info.deckName}) VS ${t('後攻', '后攻')}：${team1Info.name} (${team1Info.deckName}) ===`,
+        'system'
+      );
+
+      await ocgCore.startDuel(duel);
+      syncBoardFromCore();
+      roomHostCtx.readyForBoardSync = true;
+      if (!hostIsSpectator && duelState.players[0].zones.hand.length > 0) {
+        selectedInstId = duelState.players[0].zones.hand[0];
+      }
+      broadcastRoomSnapshots();
+      renderAll();
+
+      await runOcgDuelLoop(sessionId);
+    } catch (err) {
+      if (!(err instanceof DuelAbortedError)) {
+        console.error('[ygoDuel Room Error]', err);
+        toast(`${t('房間對戰引擎發生錯誤：', '房间对战引擎发生错误：')}${err.message || err}`);
+      }
+    }
+  }
+
   // ================= Master Duel 雙人視覺介面渲染 =================
   function ensureDuelShellMounted() {
     const root = document.getElementById('mdDuelRoot');
@@ -2660,13 +4549,15 @@
       <div class="mdd-topbar">
         <div class="mdd-topbar-left">
           <button type="button" class="mdd-btn" id="mddBtnExit">${t('返回組牌', '返回组牌')}</button>
+          <button type="button" class="mdd-btn mdd-btn-danger" id="mddBtnSurrender" style="display:none;">${t('投降', '投降')}</button>
           <button type="button" class="mdd-btn mdd-btn-primary" id="mddBtnRematch">${t('重新對戰', '重新对战')}</button>
           <button type="button" class="mdd-btn mdd-btn-ghost" id="mddBtnSoloMode">${t('切換單人沙盒', '切换单人沙盒')}</button>
+          <span class="mdd-role-badge" id="mddRoleBadge" style="display:none;"></span>
           <span class="mdd-engine-badge" id="mddEngineBadge">ygopro-core.wasm</span>
           <span class="mdd-deck-label" id="mddDeckTitle"></span>
         </div>
         <div class="mdd-topbar-right">
-          <button type="button" class="mdd-btn mdd-btn-toggle" id="mddBtnTurbo">${t('AI 速度：標準', 'AI 速度：标准')}</button>
+          <button type="button" class="mdd-btn mdd-btn-toggle" id="mddBtnTurbo">${t('對戰速度：標準', '对战速度：标准')}</button>
           <button type="button" class="mdd-btn mdd-mobile-side-btn" id="mddBtnToggleSide">${t('卡片詳情 / 戰況', '卡片详情 / 战况')}</button>
         </div>
       </div>
@@ -2678,14 +4569,17 @@
           <div class="mdd-board-wrap">
             <div class="mdd-board" id="mddBoard"></div>
           </div>
+          <div class="mdd-mobile-peek-bar" id="mddMobilePeekBar"></div>
           <div class="mdd-player-hud mdd-hud-self" id="mddHudSelf"></div>
           <div class="mdd-hand-bar" id="mddSelfHand"></div>
         </div>
 
+        <div class="mdd-side-backdrop" id="mddSideBackdrop"></div>
         <aside class="mdd-sidebar" id="mddSidebar">
           <div class="mdd-side-tabs">
             <button type="button" class="mdd-side-tab active" data-dtab="detail">${t('卡片詳情', '卡片详情')}</button>
             <button type="button" class="mdd-side-tab" data-dtab="log">${t('對戰紀錄', '对战纪录')}</button>
+            <button type="button" class="mdd-side-close" id="mddBtnCloseSide" aria-label="Close">✕</button>
           </div>
           <div class="mdd-side-panel active" id="mddPanelDetail"></div>
           <div class="mdd-side-panel" id="mddPanelLog"></div>
@@ -2696,7 +4590,8 @@
       <div class="mdd-modal-backdrop" id="mddPromptModal"></div>
     `;
 
-    document.getElementById('mddBtnExit').addEventListener('click', closeDuelMode);
+    document.getElementById('mddBtnExit').addEventListener('click', handleExitButtonClick);
+    document.getElementById('mddBtnSurrender').addEventListener('click', () => handleSurrenderClick(false));
     document.getElementById('mddBtnRematch').addEventListener('click', () => {
       if (window.location.protocol === 'file:') {
         currentPrompt = { kind: 'file_protocol_guide' };
@@ -2713,15 +4608,50 @@
     });
 
     const turboBtn = document.getElementById('mddBtnTurbo');
+    const applySpeedPresetUi = () => {
+      if (speedPreset === 'slow') {
+        aiDelayMs = 1950;
+        eventBeatMs = 1500;
+        turboBtn.classList.remove('is-active');
+        turboBtn.textContent = t('對戰速度：慢速', '对战速度：慢速');
+      } else if (speedPreset === 'fast') {
+        aiDelayMs = 480;
+        eventBeatMs = 320;
+        turboBtn.classList.add('is-active');
+        turboBtn.textContent = t('對戰速度：快速', '对战速度：快速');
+      } else {
+        speedPreset = 'normal';
+        aiDelayMs = 1250;
+        eventBeatMs = 960;
+        turboBtn.classList.remove('is-active');
+        turboBtn.textContent = t('對戰速度：標準', '对战速度：标准');
+      }
+    };
+    applySpeedPresetUi();
     turboBtn.addEventListener('click', () => {
-      aiDelayMs = aiDelayMs <= 160 ? 460 : 120;
-      turboBtn.classList.toggle('is-active', aiDelayMs <= 160);
-      turboBtn.textContent = aiDelayMs <= 160 ? t('AI 速度：極速', 'AI 速度：极速') : t('AI 速度：標準', 'AI 速度：标准');
+      const nextMap = { normal: 'slow', slow: 'fast', fast: 'normal', custom: 'normal' };
+      speedPreset = nextMap[speedPreset] || 'normal';
+      applySpeedPresetUi();
     });
 
+    const setMobileSideDrawer = (open, forceTab = null) => {
+      mobileSidebarOpen = Boolean(open);
+      if (forceTab) activeSidebarTab = forceTab;
+      const sb = document.getElementById('mddSidebar');
+      const bd = document.getElementById('mddSideBackdrop');
+      if (sb) sb.classList.toggle('mobile-open', mobileSidebarOpen);
+      if (bd) bd.classList.toggle('active', mobileSidebarOpen);
+      if (forceTab) renderSidebar();
+    };
+
     document.getElementById('mddBtnToggleSide').addEventListener('click', () => {
-      mobileSidebarOpen = !mobileSidebarOpen;
-      document.getElementById('mddSidebar').classList.toggle('mobile-open', mobileSidebarOpen);
+      setMobileSideDrawer(!mobileSidebarOpen);
+    });
+    document.getElementById('mddBtnCloseSide').addEventListener('click', () => {
+      setMobileSideDrawer(false);
+    });
+    document.getElementById('mddSideBackdrop').addEventListener('click', () => {
+      setMobileSideDrawer(false);
     });
 
     root.querySelectorAll('.mdd-side-tab').forEach(tab => {
@@ -2731,10 +4661,27 @@
       });
     });
 
+    document.getElementById('mddPromptModal').addEventListener('click', (e) => {
+      const peekFieldBtn = e.target.closest('[data-dpeek-field]');
+      if (peekFieldBtn) {
+        e.stopPropagation();
+        promptFieldPeekMode = true;
+        renderPromptModal();
+        return;
+      }
+      const resumePromptBtn = e.target.closest('#mddResumePromptBtn');
+      if (resumePromptBtn) {
+        e.stopPropagation();
+        promptFieldPeekMode = false;
+        renderPromptModal();
+      }
+    });
+
     document.getElementById('mddArena').addEventListener('click', (e) => {
-      if (!e.target.closest('.mdd-card') && !e.target.closest('.mdd-action-popover')) {
-        if (floatingMenuInstId) {
+      if (!e.target.closest('.mdd-card') && !e.target.closest('.mdd-action-popover') && !e.target.closest('#mddCenterPhaseEmblem')) {
+        if (floatingMenuInstId || centerPhaseMenuOpen) {
           floatingMenuInstId = null;
+          centerPhaseMenuOpen = false;
           renderAll();
         }
       }
@@ -2789,7 +4736,10 @@
     }
 
     const popoverHtml = (floatingMenuInstId === inst.instanceId && isPlayable)
-      ? `<div class="mdd-action-popover">${playableActs.map((a, idx) => `<button type="button" class="mdd-pop-btn" data-dact-inst="${inst.instanceId}" data-dact-idx="${idx}">${esc(a.label)}</button>`).join('')}</div>`
+      ? `<div class="mdd-action-popover">
+          ${playableActs.map((a, idx) => `<button type="button" class="mdd-pop-btn" data-dact-inst="${inst.instanceId}" data-dact-idx="${idx}">${esc(a.label)}</button>`).join('')}
+          <button type="button" class="mdd-pop-btn mdd-pop-inspect-btn" data-dinspect-inst="${inst.instanceId}">${t('查看效果', '查看效果')}</button>
+        </div>`
       : '';
 
     return `
@@ -2852,18 +4802,54 @@
 
   function renderAll() {
     if (!isOpen || !duelState) return;
+    const isRoom = Boolean(duelState.isRoomMode);
+    const isSpec = Boolean(duelState.isSpectator);
+
+    const exitBtn = document.getElementById('mddBtnExit');
+    if (exitBtn) {
+      exitBtn.textContent = isRoom ? t('返回房間', '返回房间') : t('返回組牌', '返回组牌');
+    }
+    const rematchBtn = document.getElementById('mddBtnRematch');
+    if (rematchBtn) rematchBtn.style.display = isRoom ? 'none' : '';
+    const soloBtn = document.getElementById('mddBtnSoloMode');
+    if (soloBtn) soloBtn.style.display = isRoom ? 'none' : '';
+    const surrenderBtn = document.getElementById('mddBtnSurrender');
+    if (surrenderBtn) {
+      const showSurr = isRoom && !isSpec && duelState.winner === null;
+      surrenderBtn.style.display = showSurr ? '' : 'none';
+      if (!surrenderConfirmArmed) surrenderBtn.textContent = t('投降', '投降');
+    }
+    const roleBadge = document.getElementById('mddRoleBadge');
+    if (roleBadge) {
+      if (isSpec) {
+        roleBadge.style.display = '';
+        roleBadge.className = 'mdd-role-badge is-spectator';
+        roleBadge.textContent = `${t('觀戰模式', '观战模式')}${duelState.roomCode ? ` · ${duelState.roomCode}` : ''}`;
+      } else if (isRoom) {
+        roleBadge.style.display = '';
+        roleBadge.className = 'mdd-role-badge is-p2p-duel';
+        roleBadge.textContent = `P2P ${t('房間', '房间')} · ${duelState.roomCode || 'LIVE'}`;
+      } else {
+        roleBadge.style.display = 'none';
+      }
+    }
+
     const titleEl = document.getElementById('mddDeckTitle');
     if (titleEl) {
-      titleEl.textContent = `${duelState.deckName} — ${t('玩家 vs 電腦(自己)', '玩家 vs 电脑(自己)')}`;
+      if (isRoom) {
+        titleEl.textContent = `${getPlayerName(0)} vs ${getPlayerName(1)}`;
+      } else {
+        titleEl.textContent = `${duelState.deckName} — ${t('玩家 vs 電腦(自己)', '玩家 vs 电脑(自己)')}`;
+      }
     }
     const badgeEl = document.getElementById('mddEngineBadge');
     if (badgeEl) {
       badgeEl.textContent = ocgCore
         ? `ygopro-core.wasm v${ocgVersion.join('.')} · Lua (${luaMemoryCache.size})`
-        : 'ygopro-core.wasm';
+        : (isRoom ? 'ygopro-core.wasm · P2P Sync' : 'ygopro-core.wasm');
     }
 
-    const boardInteractive = isWaitingBoardDecision();
+    const boardInteractive = !isSpec && isWaitingBoardDecision();
     const playableMap = boardInteractive ? duelState.playableMap : new Map();
     const linkedSlots = computeBilateralLinkedSlots();
 
@@ -2877,9 +4863,12 @@
       return `<div class="mdd-opp-hand-card" data-dcard="${hid}">${pub ? `<img class="mdd-card-img" src="${getCardPrimaryImg(hc.cardId)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${hc.cardId})">` : '<div class="mdd-card-back"></div>'}</div>`;
     }).join('');
     const p1Pct = Math.max(0, Math.min(100, (p1.lp / 8000) * 100));
+    const topAvatarTxt = isRoom ? (isSpec ? 'P2' : 'OPP') : 'AI';
+    const oppGyLbl = isSpec ? `${getPlayerName(1)} ${t('墓地', '墓地')}` : t('對手墓地', '对手墓地');
+    const oppBanLbl = isSpec ? `${getPlayerName(1)} ${t('除外', '除外')}` : t('對手除外', '对手除外');
     hudOpp.innerHTML = `
       <div class="mdd-lp-card ${duelState.turnPlayer === 1 ? 'is-turn' : ''}">
-        <div class="mdd-avatar avatar-ai">AI</div>
+        <div class="mdd-avatar avatar-ai">${topAvatarTxt}</div>
         <div class="mdd-lp-meta">
           <div class="mdd-lp-top">
             <span class="mdd-pname">${esc(getPlayerName(1))}</span>
@@ -2890,40 +4879,81 @@
       </div>
       <div class="mdd-opp-hand-strip">${oppHandHtml}</div>
       <div class="mdd-opp-Quick-piles">
-        <button type="button" class="mdd-mini-pile-btn" data-dpile="1:gy">${t('對手墓地', '对手墓地')} (${p1.zones.gy.length})</button>
-        <button type="button" class="mdd-mini-pile-btn" data-dpile="1:banished">${t('對手除外', '对手除外')} (${p1.zones.banished.length})</button>
+        <button type="button" class="mdd-mini-pile-btn" data-dpile="1:gy">${esc(oppGyLbl)} (${p1.zones.gy.length})</button>
+        <button type="button" class="mdd-mini-pile-btn" data-dpile="1:banished">${esc(oppBanLbl)} (${p1.zones.banished.length})</button>
       </div>
     `;
 
-    // 2. 戰況與連鎖動態橫幅
+    // 2. 戰況、即時動作特寫卡與連鎖動態橫幅
     const bannerEl = document.getElementById('mddBannerStrip');
     const chainBanner = duelState.chainStack.length > 0
       ? `<span class="mdd-chain-pill">${t('連鎖中', '连锁中')}：${duelState.chainStack.map(l => `CL${l.linkNo} ${l.cardName}`).join(' → ')}</span>`
       : '';
+    const waitingPill = duelState.waitingBannerMsg
+      ? `<span class="mdd-waiting-pill">${esc(duelState.waitingBannerMsg)}</span>`
+      : '';
+    let spotHtml = '';
+    if (duelState.spotlight) {
+      const sp = duelState.spotlight;
+      let spCode = sp.code;
+      let spIsBack = Boolean(sp.isBack);
+      let spTitle = sp.title;
+      // 若為本機觀戰者觀看私密抽牌/裡側除外特寫，自動遮蔽卡名與卡圖！
+      if (isSpec && sp.privateForOcgTeam !== undefined && sp.privateForOcgTeam !== null) {
+        spCode = 0;
+        spIsBack = true;
+        spTitle = sp.publicTitle || sp.title;
+      }
+      const spCls = sp.kind === 'chain' ? 'is-chain-spot' : (sp.kind === 'opp' ? 'is-opp-spot' : '');
+      const thumb = spIsBack
+        ? '<div class="mdd-spot-thumb"><div class="mdd-card-back"></div></div>'
+        : (spCode > 0
+          ? `<div class="mdd-spot-thumb"><img class="mdd-card-img" src="${getCardPrimaryImg(spCode)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${spCode})"></div>`
+          : '');
+      spotHtml = `
+        <div class="mdd-spotlight-bar ${spCls}">
+          ${thumb}
+          <span class="mdd-spot-badge">${esc(sp.badge)}</span>
+          <span class="mdd-spot-title">${esc(spTitle)}</span>
+        </div>
+      `;
+    }
+    const lingeringBanner = (duelState.lingeringCardCodes && duelState.lingeringCardCodes.length > 0)
+      ? `<span class="mdd-lingering-pill">${t('本回合持續適用中', '本回合持续适用中')}：${duelState.lingeringCardCodes.map(cid => getCardNameByCode(cid)).join('、')}</span>`
+      : '';
     bannerEl.innerHTML = `
+      ${lingeringBanner}
       ${chainBanner}
-      <span class="mdd-banner-text">${esc(duelState.bannerMsg || '')}</span>
+      ${waitingPill}
+      ${spotHtml || `<span class="mdd-banner-text">${esc(duelState.bannerMsg || '')}</span>`}
     `;
 
-    // 3. 5x7 鏡像決鬥盤與階段切換控制
+    // 3. 5x7 鏡像決鬥盤（中央為簡潔回合與階段徽章，完整階段條移至下方寬敞指令列避免擠壓裁切！）
     const boardEl = document.getElementById('mddBoard');
     const idle = boardInteractive ? duelState.openIdleCmd : null;
     const bat = boardInteractive ? duelState.openBattleCmd : null;
     const canBp = Boolean(idle && idle.to_bp);
     const canMp2 = Boolean(bat && bat.to_m2);
     const canEp = Boolean((idle && idle.to_ep) || (bat && bat.to_ep));
+    const hasPhaseAct = canBp || canMp2 || canEp;
+    if (!hasPhaseAct) centerPhaseMenuOpen = false;
+
+    const turnOwnerLabel = isSpec
+      ? `${esc(getPlayerName(duelState.turnPlayer))}`
+      : (duelState.turnPlayer === 0 ? t('我方回合', '我方回合') : t('對手回合', '对手回合'));
 
     const centerPhaseHudHtml = `
-      <div class="mdd-center-hud ${duelState.turnPlayer === 0 ? 'turn-self' : 'turn-opp'}">
-        <div class="mdd-turn-badge">TURN ${duelState.turnNumber} · ${esc(getPlayerName(duelState.turnPlayer))}</div>
-        <div class="mdd-phase-track">
-          ${PHASES.map(ph => `<span class="mdd-ph-dot ${duelState.phase === ph ? 'is-cur' : ''}">${ph}</span>`).join('')}
-        </div>
-        <div class="mdd-phase-btns">
-          ${canBp ? `<button type="button" class="mdd-ph-act-btn btn-bp" data-dphase="BP">${t('進入戰階 (BP)', '进入战阶 (BP)')}</button>` : ''}
-          ${canMp2 ? `<button type="button" class="mdd-ph-act-btn" data-dphase="MP2">${t('進入主要2 (MP2)', '进入主要2 (MP2)')}</button>` : ''}
-          ${canEp ? `<button type="button" class="mdd-ph-act-btn btn-ep" data-dphase="EP">${t('結束回合 (EP)', '结束回合 (EP)')}</button>` : ''}
-        </div>
+      <div class="mdd-center-hud ${duelState.turnPlayer === 0 ? 'turn-self' : 'turn-opp'} ${hasPhaseAct ? 'has-phase-act' : ''}" id="mddCenterPhaseEmblem" title="${hasPhaseAct ? t('點擊快速切換階段', '点击快速切换阶段') : ''}">
+        <span class="mdd-emblem-turn">TURN ${duelState.turnNumber}</span>
+        <strong class="mdd-emblem-phase">${esc(duelState.phase)}</strong>
+        <span class="mdd-emblem-who">${turnOwnerLabel}</span>
+        ${centerPhaseMenuOpen && hasPhaseAct ? `
+          <div class="mdd-action-popover mdd-center-phase-pop">
+            ${canBp ? `<button type="button" class="mdd-pop-btn btn-bp" data-dphase="BP">${t('進入戰階 (BP)', '进入战阶 (BP)')}</button>` : ''}
+            ${canMp2 ? `<button type="button" class="mdd-pop-btn" data-dphase="MP2">${t('進入主要2 (MP2)', '进入主要2 (MP2)')}</button>` : ''}
+            ${canEp ? `<button type="button" class="mdd-pop-btn btn-ep" data-dphase="EP">${t('結束回合 (EP)', '结束回合 (EP)')}</button>` : ''}
+          </div>
+        ` : ''}
       </div>
     `;
 
@@ -2974,12 +5004,42 @@
       renderPileCellHtml(0, 'deck', t('牌組', '卡组'), playableMap)
     ].join('');
 
-    // 4. 玩家 HUD 與 MD 連鎖開關
+    // 3.5 行動版快速檢視已選卡片橫條 (手機模式下點卡即可一鍵開啟完整效果)
+    const peekBar = document.getElementById('mddMobilePeekBar');
+    if (peekBar) {
+      const selInst = (!previewCardCode && selectedInstId) ? duelState.cards[selectedInstId] : null;
+      const selPub = selInst && isCardPublicToPlayer(selInst);
+      const selCode = previewCardCode || (selPub ? selInst.cardId : 0);
+      if (selCode > 0) {
+        const selMeta = getCardMeta(selCode);
+        const selName = getCardNameByCode(selCode);
+        const statHint = selMeta && (selMeta.data.type & 0x1)
+          ? (selMeta.data.isLink ? `LINK-${selMeta.data.level} · ATK ${selInst ? selInst.atk : selMeta.data.atk}` : `ATK ${selInst ? selInst.atk : selMeta.data.atk} / DEF ${selInst ? selInst.def : selMeta.data.def}`)
+          : (selMeta ? (isTw() ? selMeta.zh_tw.typesStr : selMeta.zh_cn.typesStr) : 'TOKEN');
+        peekBar.innerHTML = `
+          <div class="mdd-peek-left">
+            <img class="mdd-peek-thumb" src="${getCardPrimaryImg(selCode)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${selCode})">
+            <div class="mdd-peek-meta">
+              <strong class="mdd-peek-name">${esc(selName)}</strong>
+              <span class="mdd-peek-sub">${esc(statHint || '')}</span>
+            </div>
+          </div>
+          <button type="button" class="mdd-btn mdd-btn-sm mdd-btn-primary" id="mddPeekOpenDetailBtn">${t('查看效果', '查看效果')}</button>
+        `;
+      } else {
+        peekBar.innerHTML = `
+          <span class="mdd-peek-placeholder">${t('點選場上或手牌卡片可檢視效果與發動指令', '点选场上或手卡卡片可检视效果与发动指令')}</span>
+        `;
+      }
+    }
+
+    // 4. 玩家 HUD、完整階段控制列與連鎖開關
     const p0Pct = Math.max(0, Math.min(100, (p0.lp / 8000) * 100));
     const nsUsed = duelState.normalSummonUsedThisTurn[0];
+    const botAvatarTxt = isSpec ? 'P1' : 'YOU';
     document.getElementById('mddHudSelf').innerHTML = `
       <div class="mdd-lp-card ${duelState.turnPlayer === 0 ? 'is-turn' : ''}">
-        <div class="mdd-avatar avatar-self">YOU</div>
+        <div class="mdd-avatar avatar-self">${botAvatarTxt}</div>
         <div class="mdd-lp-meta">
           <div class="mdd-lp-top">
             <span class="mdd-pname">${esc(getPlayerName(0))}</span>
@@ -2988,29 +5048,54 @@
           <div class="mdd-lp-bar"><div class="mdd-lp-fill fill-self" style="width:${p0Pct}%"></div></div>
         </div>
       </div>
-      <div class="mdd-self-status">
-        <span class="mdd-ns-pill ${nsUsed ? 'is-used' : ''}">${t('通召權', '通召权')}：${nsUsed ? t('已用', '已用') : t('可用', '可用')}</span>
+
+      <div class="mdd-phase-console">
+        <div class="mdd-phase-track-bar">
+          ${PHASES.map(ph => {
+            const jumpable = !isSpec && ((ph === 'BP' && canBp) || (ph === 'MP2' && canMp2) || (ph === 'EP' && canEp));
+            return `<button type="button" class="mdd-ph-step ${duelState.phase === ph ? 'is-cur' : ''} ${jumpable ? 'is-jumpable' : ''}" ${jumpable ? `data-dphase="${ph}"` : 'disabled'}>${ph}</button>`;
+          }).join('')}
+        </div>
+        <div class="mdd-phase-btns">
+          ${!isSpec && canBp ? `<button type="button" class="mdd-ph-act-btn btn-bp" data-dphase="BP">${t('進入戰階 (BP)', '进入战阶 (BP)')}</button>` : ''}
+          ${!isSpec && canMp2 ? `<button type="button" class="mdd-ph-act-btn" data-dphase="MP2">${t('進入主要2 (MP2)', '进入主要2 (MP2)')}</button>` : ''}
+          ${!isSpec && canEp ? `<button type="button" class="mdd-ph-act-btn btn-ep" data-dphase="EP">${t('結束回合 (EP)', '结束回合 (EP)')}</button>` : ''}
+        </div>
       </div>
-      <div class="mdd-chain-toggle-group">
-        <button type="button" class="mdd-chain-btn mode-${duelState.chainToggle.toLowerCase()}" id="mddChainToggleBtn" title="${t('點擊切換連鎖詢問模式：AUTO (對手動作時詢問) / ON (所有時點皆詢問) / OFF (略過選發連鎖)', '点击切换连锁询问模式：AUTO / ON / OFF')}">
-          ${t('連鎖', '连锁')}：${duelState.chainToggle}
-        </button>
+
+      <div class="mdd-self-right-ctrls">
+        ${isSpec ? `
+          <span class="mdd-spectator-pill">${t('即時觀戰中 · 可點選場上／墓地／除外公開卡看效果', '即时观战中 · 可点选场上／墓地／除外公开卡看效果')}</span>
+        ` : `
+          <span class="mdd-ns-pill ${nsUsed ? 'is-used' : ''}">${t('通召權', '通召权')}：${nsUsed ? t('已用', '已用') : t('可用', '可用')}</span>
+          <button type="button" class="mdd-chain-btn mode-${duelState.chainToggle.toLowerCase()}" id="mddChainToggleBtn" title="${t('點擊切換連鎖詢問模式：AUTO (對手動作與誘發時詢問) / ON (所有時點皆詢問) / OFF (略過選發連鎖)', '点击切换连锁询问模式：AUTO / ON / OFF')}">
+            ${t('連鎖', '连锁')}：${duelState.chainToggle}
+          </button>
+        `}
       </div>
     `;
 
-    // 5. 玩家底部發光手牌列
+    // 5. 玩家底部手牌列（觀戰模式下自動以卡背遮蔽非公開手牌，杜絕洩牌！）
     const handEl = document.getElementById('mddSelfHand');
-    handEl.innerHTML = p0.zones.hand.map(hid => {
+    handEl.innerHTML = p0.zones.hand.map((hid, hIdx) => {
       const hc = duelState.cards[hid];
+      const pub = isCardPublicToPlayer(hc);
       const acts = playableMap.get(hid) || [];
       const isPlayable = boardInteractive && acts.length > 0;
       const showPop = floatingMenuInstId === hid && isPlayable;
+      const edgeCls = hIdx === 0 ? 'pop-align-left' : (hIdx === p0.zones.hand.length - 1 && p0.zones.hand.length >= 4 ? 'pop-align-right' : '');
+      const cardFaceHtml = pub
+        ? `<img class="mdd-card-img" src="${getCardPrimaryImg(hc.cardId)}" alt="${esc(getCardNameByCode(hc.cardId))}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${hc.cardId})">`
+        : '<div class="mdd-card-back"></div>';
       return `
         <div class="mdd-hand-card-wrap">
-          ${showPop ? `<div class="mdd-action-popover is-hand-pop">${acts.map((a, idx) => `<button type="button" class="mdd-pop-btn" data-dact-inst="${hid}" data-dact-idx="${idx}">${esc(a.label)}</button>`).join('')}</div>` : ''}
+          ${showPop ? `<div class="mdd-action-popover is-hand-pop ${edgeCls}">
+            ${acts.map((a, idx) => `<button type="button" class="mdd-pop-btn" data-dact-inst="${hid}" data-dact-idx="${idx}">${esc(a.label)}</button>`).join('')}
+            <button type="button" class="mdd-pop-btn mdd-pop-inspect-btn" data-dinspect-inst="${hid}">${t('查看效果', '查看效果')}</button>
+          </div>` : ''}
           <div class="mdd-card mdd-hand-card ${isPlayable ? 'is-playable' : ''} ${selectedInstId === hid ? 'is-selected' : ''}" data-dcard="${hid}">
             <div class="mdd-card-frame">
-              <img class="mdd-card-img" src="${getCardPrimaryImg(hc.cardId)}" alt="${esc(getCardNameByCode(hc.cardId))}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${hc.cardId})">
+              ${cardFaceHtml}
             </div>
           </div>
         </div>
@@ -3030,14 +5115,78 @@
       chainBtn.addEventListener('click', () => {
         const order = ['AUTO', 'ON', 'OFF'];
         duelState.chainToggle = order[(order.indexOf(duelState.chainToggle) + 1) % order.length];
+        if (roomHostCtx && roomHostCtx.teamChainToggles && !duelState.isSpectator) {
+          roomHostCtx.teamChainToggles[duelState.humanP] = duelState.chainToggle;
+        } else if (remoteGuestBridge && !duelState.isSpectator) {
+          remoteGuestBridge.sendToHost({ type: 'SET_CHAIN_TOGGLE', mode: duelState.chainToggle });
+        }
         renderAll();
       });
     }
 
+    const openMobileDetailDrawer = () => {
+      mobileSidebarOpen = true;
+      activeSidebarTab = 'detail';
+      const sb = document.getElementById('mddSidebar');
+      const bd = document.getElementById('mddSideBackdrop');
+      if (sb) sb.classList.add('mobile-open');
+      if (bd) bd.classList.add('active');
+      renderSidebar();
+    };
+
+    const peekBar = document.getElementById('mddMobilePeekBar');
+    if (peekBar && peekBar.querySelector('.mdd-peek-left')) {
+      peekBar.onclick = (e) => {
+        e.stopPropagation();
+        openMobileDetailDrawer();
+      };
+    } else if (peekBar) {
+      peekBar.onclick = null;
+    }
+    const peekBtn = document.getElementById('mddPeekOpenDetailBtn');
+    if (peekBtn) {
+      peekBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMobileDetailDrawer();
+      });
+    }
+
+    const centerEmblem = document.getElementById('mddCenterPhaseEmblem');
+    if (centerEmblem && centerEmblem.classList.contains('has-phase-act')) {
+      centerEmblem.addEventListener('click', (e) => {
+        if (e.target.closest('[data-dphase]')) return;
+        e.stopPropagation();
+        floatingMenuInstId = null;
+        centerPhaseMenuOpen = !centerPhaseMenuOpen;
+        renderAll();
+      });
+    }
+
+    root.querySelectorAll('[data-dinspect-inst]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        selectedInstId = btn.dataset.dinspectInst;
+        const inspectedInst = duelState.cards[selectedInstId];
+        previewCardCode = 0;
+        activeSidebarTab = 'detail';
+        lastInspectedCode = (inspectedInst && isCardPublicToPlayer(inspectedInst)) ? inspectedInst.cardId : 0;
+        floatingMenuInstId = null;
+        openMobileDetailDrawer();
+        renderAll();
+      });
+    });
+
     root.querySelectorAll('[data-dphase]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (!isWaitingBoardDecision() || !ocgMod) return;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!isWaitingBoardDecision() || duelState.isSpectator) return;
         const target = btn.dataset.dphase;
+        centerPhaseMenuOpen = false;
+        if (duelState.phaseResponses && duelState.phaseResponses[target]) {
+          resolveActivePrompt(duelState.phaseResponses[target]);
+          return;
+        }
+        if (!ocgMod) return;
         const { OcgResponseType, SelectIdleCMDAction, SelectBattleCMDAction } = ocgMod;
         if (currentPrompt.kind === 'board_idle') {
           if (target === 'BP') {
@@ -3060,11 +5209,11 @@
         e.stopPropagation();
         const [sStr, zone] = el.dataset.dpile.split(':');
         const side = Number(sStr);
-        if (side === 1 && zone === 'extra' && duelState.players[1].extraFaceUpCount === 0) {
-          toast(t('對手的裡側額外牌組為非公開資訊', '对手的里侧额外卡组为非公开资讯'));
+        if (zone === 'extra' && (side === 1 || duelState.isSpectator) && duelState.players[side].extraFaceUpCount === 0) {
+          toast(t('裡側額外牌組為非公開資訊', '里侧额外卡组为非公开资讯'));
           return;
         }
-        zoneViewer = { side, zone };
+        zoneViewer = { side, zone, selectedId: null };
         renderZoneViewerModal(playableMap);
       });
     });
@@ -3073,13 +5222,31 @@
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = el.dataset.dcard;
+        const clickedInst = duelState.cards[id];
         selectedInstId = id;
         previewCardCode = 0;
-        const acts = playableMap.get(id) || [];
-        if (isWaitingBoardDecision() && acts.length > 0) {
+        activeSidebarTab = 'detail';
+        lastInspectedCode = (clickedInst && isCardPublicToPlayer(clickedInst)) ? clickedInst.cardId : 0;
+        const acts = (clickedInst && clickedInst.controller === 0) ? (playableMap.get(id) || []) : [];
+        if (isWaitingBoardDecision() && acts.length > 0 && !promptFieldPeekMode) {
           floatingMenuInstId = floatingMenuInstId === id ? null : id;
         } else {
           floatingMenuInstId = null;
+          // 若玩家在自由時點點擊自己魔陷區的覆蓋卡（陷阱或速攻魔法）卻尚無可執行動作，即時提示規則原因！
+          if (isWaitingBoardDecision() && !promptFieldPeekMode && clickedInst && clickedInst.controller === 0 && clickedInst.zone === 'stz' && !clickedInst.isFaceUp) {
+            const locKey = makeLocKey(clickedInst.ocgController, clickedInst.ocgLocation, clickedInst.ocgSequence, -1);
+            const setTurn = duelState.setTurnByLocKey.get(locKey);
+            const cName = getCardNameByCode(clickedInst.cardId);
+            if (setTurn === duelState.turnNumber) {
+              toast(`「${cName}」${t('為本回合剛覆蓋的陷阱／速攻魔法，依規則需至下個回合（對方回合起）滿足條件時才能發動！', '为本回合刚盖放的陷阱／速攻魔法，依规则需至下个回合（对方回合起）满足条件时才能发动！')}`);
+            } else {
+              toast(`「${cName}」${t('目前尚未滿足發動條件或時點；當對手行動或符合條件時將自動跳出連鎖詢問！', '目前尚未满足发动条件或时点；当对手行动或符合条件时将自动跳出连锁询问！')}`);
+            }
+          }
+          // 在窄視窗 / 半螢幕 / 平板 / 手機模式 (<= 1024px) 下，點擊對手場上卡片或無操作選單卡片時直接滑出「卡片詳情」完整看效果！
+          if (window.innerWidth <= 1024) {
+            openMobileDetailDrawer();
+          }
         }
         renderAll();
       });
@@ -3102,6 +5269,53 @@
     });
   }
 
+  function buildCardDetailBodyHtml(inst, fallbackCode = 0) {
+    const targetCode = Number(fallbackCode || (inst && isCardPublicToPlayer(inst) ? inst.cardId : 0));
+    if (!inst && !targetCode) {
+      return `<div class="mdd-empty-note">${t('點擊任一張卡片可檢視效果、即時數值與超量素材。', '点击任一张卡片可检视效果、即时数值与超量素材。')}</div>`;
+    }
+    if (inst && !fallbackCode && !isCardPublicToPlayer(inst)) {
+      return `
+        <div class="mdd-detail-hidden">
+          <div class="mdd-hidden-back"><div class="mdd-card-back"></div></div>
+          <strong>${t('非公開資訊卡片', '非公开资讯卡片')}</strong>
+          <p>${t('此卡片為對手裡側表示或非公開卡片，翻開前無法檢視內容。', '此卡片为对手里侧表示或非公开卡片，翻开前无法检视内容。')}</p>
+        </div>
+      `;
+    }
+    if (inst && inst.isToken && !getCardMeta(targetCode)) {
+      return `
+        <div class="mdd-detail-title">${esc(getCardNameByCode(targetCode))}</div>
+        <div class="mdd-detail-chips"><span>TOKEN</span><span>LV ${inst.level}</span><span>ATK ${inst.atk} / DEF ${inst.def}</span></div>
+      `;
+    }
+    const meta = getCardMeta(targetCode);
+    const langObj = meta ? (isTw() ? meta.zh_tw : meta.zh_cn) : null;
+    if (!langObj) {
+      return `<div class="mdd-empty-note">${t('查無此卡片詳細資料', '查无此卡片详细资料')}</div>`;
+    }
+    const liveAtk = inst ? inst.atk : (meta.data && meta.data.atk >= 0 ? meta.data.atk : '?');
+    const liveDef = inst ? inst.def : (meta.data && meta.data.def >= 0 ? meta.data.def : '?');
+    const liveLv = inst ? inst.level : (meta.data ? meta.data.level : 0);
+    const ovHtml = inst && inst.overlays && inst.overlays.length > 0
+      ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('疊放超量素材', '叠放超量素材')} (${inst.overlays.length})</div><div class="mdd-detail-txt">${inst.overlays.map(c => `● ${esc(getCardNameByCode(c))}`).join('\n')}</div></div>`
+      : '';
+
+    return `
+      <div class="mdd-detail-head">
+        <img class="mdd-detail-img" src="${getCardPrimaryImg(meta.id)}" alt="${esc(langObj.name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${meta.id})">
+        <div style="min-width:0;flex:1;">
+          <div class="mdd-detail-title">${esc(langObj.name)}</div>
+          <div class="mdd-detail-sub">${esc(langObj.typesStr || '')}</div>
+          ${meta.data.type & 0x1 ? `<div class="mdd-detail-chips"><span>${meta.data.isLink ? `LINK-${meta.data.level}` : `${meta.data.type & 0x800000 ? 'RANK' : 'LV'} ${liveLv}`}</span><span>ATK ${liveAtk}${meta.data.isLink ? '' : ` / DEF ${liveDef}`}</span></div>` : ''}
+        </div>
+      </div>
+      ${ovHtml}
+      ${langObj.pdesc ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('靈擺效果', '灵摆效果')}</div><div class="mdd-detail-txt">${esc(langObj.pdesc.trim())}</div></div>` : ''}
+      <div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('卡片效果', '卡片效果')}</div><div class="mdd-detail-txt">${esc((langObj.desc || '').trim())}</div></div>
+    `;
+  }
+
   function renderZoneViewerModal(playableMap) {
     const backdrop = document.getElementById('mddZoneModal');
     if (!backdrop) return;
@@ -3113,13 +5327,24 @@
     const { side, zone } = zoneViewer;
     const p = duelState.players[side];
     let list = zone === 'extra' ? p.zones.extra.slice() : p.zones[zone].slice().reverse();
-    if (side === 1 && zone === 'extra') {
+    if ((side === 1 || duelState.isSpectator) && zone === 'extra') {
       list = list.filter(id => duelState.cards[id] && duelState.cards[id].extraFaceUp);
     }
     // 將可發動/可特召的卡片排到最前方，方便一鍵點選！
-    if (side === 0 && isWaitingBoardDecision()) {
+    if (side === 0 && !duelState.isSpectator && isWaitingBoardDecision()) {
       list.sort((a, b) => ((playableMap.has(b) ? 1 : 0) - (playableMap.has(a) ? 1 : 0)));
     }
+
+    if (!zoneViewer.selectedId || !list.includes(zoneViewer.selectedId)) {
+      zoneViewer.selectedId = list[0] || null;
+      if (zoneViewer.selectedId) {
+        selectedInstId = zoneViewer.selectedId;
+        previewCardCode = 0;
+      }
+    }
+
+    const activeInst = zoneViewer.selectedId ? duelState.cards[zoneViewer.selectedId] : null;
+    const activeActs = (activeInst && side === 0 && isWaitingBoardDecision()) ? (playableMap.get(zoneViewer.selectedId) || []) : [];
 
     const zTitle = zone === 'extra' ? t('額外牌組', '额外卡组') : (zone === 'gy' ? t('墓地', '墓地') : t('除外區', '除外区'));
     const tilesHtml = list.length === 0
@@ -3128,9 +5353,10 @@
           const c = duelState.cards[id];
           const pub = isCardPublicToPlayer(c);
           const acts = (side === 0 && isWaitingBoardDecision()) ? (playableMap.get(id) || []) : [];
+          const isInspectSel = id === zoneViewer.selectedId;
           const name = pub ? getCardNameByCode(c.cardId) : t('裡側除外卡片', '里侧除外卡片');
           return `
-            <div class="mdd-zone-tile ${acts.length > 0 ? 'is-playable' : ''}" data-zview-card="${id}">
+            <div class="mdd-zone-tile ${acts.length > 0 ? 'is-playable' : ''} ${isInspectSel ? 'is-active-inspect' : ''}" data-zview-card="${id}">
               <div class="mdd-zone-thumb">
                 ${pub ? `<img class="mdd-card-img" src="${getCardPrimaryImg(c.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${c.cardId})">` : '<div class="mdd-card-back"></div>'}
                 ${c.extraFaceUp ? `<span class="mdd-tag tag-ov">${t('表側', '表侧')}</span>` : ''}
@@ -3141,15 +5367,31 @@
           `;
         }).join('');
 
+    const detailPaneHtml = list.length > 0 ? `
+      <div class="mdd-zone-detail-pane" id="mddZoneDetailPane">
+        <div class="mdd-zone-detail-scroll">
+          ${buildCardDetailBodyHtml(activeInst, 0)}
+        </div>
+        ${activeActs.length > 0 ? `
+          <div class="mdd-zone-detail-acts">
+            ${activeActs.map((a, aIdx) => `<button type="button" class="mdd-btn mdd-btn-primary" style="flex:1;" data-zv-act="${zoneViewer.selectedId}:${aIdx}">${esc(a.label)}</button>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    ` : '';
+
     backdrop.classList.add('active');
     backdrop.innerHTML = `
-      <div class="mdd-modal">
+      <div class="mdd-modal mdd-zone-modal-wide">
         <div class="mdd-modal-head">
           <strong>${esc(getPlayerName(side))} — ${esc(zTitle)} (${list.length})</strong>
           <button type="button" class="mdd-close-x" id="mddCloseZoneBtn">✕</button>
         </div>
-        <div class="mdd-modal-body">
-          <div class="mdd-zone-grid">${tilesHtml}</div>
+        <div class="mdd-modal-body mdd-zone-inspector-body ${list.length > 0 ? 'has-detail' : ''}">
+          <div class="mdd-zone-list-pane">
+            <div class="mdd-zone-grid">${tilesHtml}</div>
+          </div>
+          ${detailPaneHtml}
         </div>
       </div>
     `;
@@ -3166,9 +5408,12 @@
     };
     backdrop.querySelectorAll('[data-zview-card]').forEach(tile => {
       tile.addEventListener('click', () => {
-        selectedInstId = tile.dataset.zviewCard;
+        const pickedId = tile.dataset.zviewCard;
+        zoneViewer.selectedId = pickedId;
+        selectedInstId = pickedId;
         previewCardCode = 0;
         renderSidebar();
+        renderZoneViewerModal(playableMap);
       });
     });
     backdrop.querySelectorAll('[data-zv-act]').forEach(btn => {
@@ -3193,28 +5438,38 @@
 
     // 1. 勝負結算畫面
     if (duelState.winner !== null) {
-      backdrop.classList.remove('is-vs-loading-screen');
+      backdrop.classList.remove('is-vs-loading-screen', 'is-field-peek');
+      const isRoom = Boolean(duelState.isRoomMode);
+      const isSpec = Boolean(duelState.isSpectator);
       const won = duelState.winner === 0;
       const draw = duelState.winner === -1;
+      const bannerTxt = draw
+        ? 'DRAW'
+        : (isSpec ? `${getPlayerName(duelState.winner)} WIN` : (won ? 'VICTORY' : 'DEFEAT'));
       backdrop.classList.add('active');
       backdrop.innerHTML = `
-        <div class="mdd-modal mdd-result-modal ${won ? 'is-victory' : 'is-defeat'}">
-          <div class="mdd-result-banner">${draw ? 'DRAW' : (won ? 'VICTORY' : 'DEFEAT')}</div>
+        <div class="mdd-modal mdd-result-modal ${draw || isSpec || won ? 'is-victory' : 'is-defeat'}">
+          <div class="mdd-result-banner">${esc(bannerTxt)}</div>
           <div class="mdd-result-sub">${esc(duelState.winReason)}</div>
           <div class="mdd-result-actions">
-            <button type="button" class="mdd-btn" id="mddResExitBtn">${t('返回組牌', '返回组牌')}</button>
-            <button type="button" class="mdd-btn mdd-btn-primary" id="mddResAgainBtn">${t('再戰一場', '再战一场')}</button>
+            ${isRoom ? `
+              <button type="button" class="mdd-btn mdd-btn-primary" id="mddResExitBtn">${t('返回房間大廳', '返回房间大厅')}</button>
+            ` : `
+              <button type="button" class="mdd-btn" id="mddResExitBtn">${t('返回組牌', '返回组牌')}</button>
+              <button type="button" class="mdd-btn mdd-btn-primary" id="mddResAgainBtn">${t('再戰一場', '再战一场')}</button>
+            `}
           </div>
         </div>
       `;
-      document.getElementById('mddResExitBtn').addEventListener('click', closeDuelMode);
-      document.getElementById('mddResAgainBtn').addEventListener('click', () => beginFreshDuel());
+      document.getElementById('mddResExitBtn').addEventListener('click', handleExitButtonClick);
+      const againBtn = document.getElementById('mddResAgainBtn');
+      if (againBtn) againBtn.addEventListener('click', () => beginFreshDuel());
       return;
     }
 
     // 自由操作階段不遮擋決鬥盤
     if (!currentPrompt || isWaitingBoardDecision()) {
-      backdrop.classList.remove('active', 'is-vs-loading-screen');
+      backdrop.classList.remove('active', 'is-vs-loading-screen', 'is-field-peek');
       backdrop.innerHTML = '';
       return;
     }
@@ -3222,6 +5477,31 @@
     backdrop.classList.add('active');
     const pr = currentPrompt;
     backdrop.classList.toggle('is-vs-loading-screen', pr.kind === 'loading_wasm');
+
+    const canPeekField = [
+      'chain_prompt',
+      'confirm_yes_no',
+      'pick_cards',
+      'pick_unselect_cards',
+      'pick_slot',
+      'pick_pos',
+      'pick_option',
+      'pick_tribute',
+      'pick_sum',
+      'announce_card'
+    ].includes(pr.kind);
+    backdrop.classList.toggle('is-field-peek', Boolean(canPeekField && promptFieldPeekMode));
+
+    if (canPeekField && promptFieldPeekMode) {
+      backdrop.innerHTML = `
+        <div class="mdd-field-peek-bar">
+          <span>${t('檢視場地模式：可自由點選對手或我方場上、墓地、除外區卡片查看完整效果', '检视场地模式：可自由点选对手或我方场上、墓地、除外区卡片查看完整效果')}</span>
+          <button type="button" class="mdd-btn mdd-btn-sm mdd-btn-primary" id="mddResumePromptBtn">${t('返回決策視窗', '返回决策视窗')}</button>
+        </div>
+      `;
+      return;
+    }
+    const peekFieldBtnHtml = `<button type="button" class="mdd-btn mdd-btn-sm mdd-peek-field-btn" data-dpeek-field="1">${t('檢視場地', '检视场地')}</button>`;
 
     // 2. file:// 安全限制說明與一鍵本地伺服器啟動教學
     if (pr.kind === 'file_protocol_guide') {
@@ -3271,25 +5551,41 @@
       return;
     }
 
-    // 3. Master Duel 滿版 VS 對戰進場 Loading 頁面 (簡潔進度條版)
+    // 3. Master Duel 滿版 VS 對戰進場 Loading 頁面 (支援單人與 P2P 房間雙人自選代表卡圖示)
     if (pr.kind === 'loading_wasm') {
       const pct = Math.max(0, Math.min(100, Number(pr.pct || 0)));
-      const coverHtml = pr.aceCardId > 0
-        ? `<img class="mdd-card-img" src="${getCardPrimaryImg(pr.aceCardId)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${pr.aceCardId})">`
+      const sInfo = pr.selfInfo || {
+        name: getPlayerName(0),
+        deckName: duelState.deckName,
+        aceCardId: pr.aceCardId || 0,
+        mainTotal: pr.mainTotal || 0,
+        extraTotal: pr.extraTotal || 0
+      };
+      const oInfo = pr.oppInfo || {
+        name: getPlayerName(1),
+        deckName: duelState.deckName,
+        aceCardId: pr.aceCardId || 0,
+        mainTotal: pr.mainTotal || 0,
+        extraTotal: pr.extraTotal || 0
+      };
+      const makeCover = (cid) => cid > 0
+        ? `<img class="mdd-card-img" src="${getCardPrimaryImg(cid)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cid})">`
         : '<div class="mdd-card-back"></div>';
+      const selfRoleLbl = pr.isSpectator ? 'DUELIST 1 · LIVE' : 'DUELIST · YOU';
+      const oppRoleLbl = pr.isRoomMode ? (pr.isSpectator ? 'DUELIST 2 · LIVE' : 'P2P OPPONENT') : 'MIRROR AI · CPU';
 
       backdrop.innerHTML = `
         <div class="mdd-vs-loading" id="mddVsLoadingScreen">
           <div class="mdd-vs-stage">
             <div class="mdd-vs-fighter is-self">
-              <div class="mdd-vs-cover">${coverHtml}</div>
+              <div class="mdd-vs-cover">${makeCover(sInfo.aceCardId)}</div>
               <div class="mdd-vs-info">
-                <span class="mdd-vs-role">DUELIST · YOU</span>
-                <strong class="mdd-vs-name">${esc(getPlayerName(0))}</strong>
-                <span class="mdd-vs-deck">${esc(duelState.deckName)}</span>
+                <span class="mdd-vs-role">${selfRoleLbl}</span>
+                <strong class="mdd-vs-name">${esc(sInfo.name)}</strong>
+                <span class="mdd-vs-deck">${esc(sInfo.deckName)}</span>
                 <div class="mdd-vs-pills">
-                  <span class="mdd-vs-pill">${t('主牌組', '主卡组')} ${pr.mainTotal || 0}</span>
-                  <span class="mdd-vs-pill">${t('額外', '额外')} ${pr.extraTotal || 0}</span>
+                  <span class="mdd-vs-pill">${t('主牌組', '主卡组')} ${sInfo.mainTotal || 0}</span>
+                  <span class="mdd-vs-pill">${t('額外', '额外')} ${sInfo.extraTotal || 0}</span>
                 </div>
               </div>
             </div>
@@ -3299,14 +5595,19 @@
             </div>
 
             <div class="mdd-vs-fighter is-ai">
-              <div class="mdd-vs-cover">${coverHtml}</div>
+              <div class="mdd-vs-cover">${makeCover(oInfo.aceCardId)}</div>
               <div class="mdd-vs-info">
-                <span class="mdd-vs-role">MIRROR AI · CPU</span>
-                <strong class="mdd-vs-name">${esc(getPlayerName(1))}</strong>
-                <span class="mdd-vs-deck">${esc(duelState.deckName)}</span>
+                <span class="mdd-vs-role">${oppRoleLbl}</span>
+                <strong class="mdd-vs-name">${esc(oInfo.name)}</strong>
+                <span class="mdd-vs-deck">${esc(oInfo.deckName)}</span>
                 <div class="mdd-vs-pills">
-                  <span class="mdd-vs-pill">${t('鏡像同牌組', '镜像同卡组')}</span>
-                  <span class="mdd-vs-pill">Master Rule 5</span>
+                  ${pr.isRoomMode ? `
+                    <span class="mdd-vs-pill">${t('主牌組', '主卡组')} ${oInfo.mainTotal || 0}</span>
+                    <span class="mdd-vs-pill">${t('額外', '额外')} ${oInfo.extraTotal || 0}</span>
+                  ` : `
+                    <span class="mdd-vs-pill">${t('鏡像同牌組', '镜像同卡组')}</span>
+                    <span class="mdd-vs-pill">Master Rule 5</span>
+                  `}
                 </div>
               </div>
             </div>
@@ -3322,16 +5623,30 @@
       return;
     }
 
-    // 4. 開局擲硬幣決定先後攻
+    // 4. 開局擲硬幣決定先後攻（含 P2P 等待對方選擇先後攻畫面）
+    if (pr.kind === 'coin_toss_wait') {
+      backdrop.innerHTML = `
+        <div class="mdd-modal mdd-coin-modal">
+          <div class="mdd-modal-head"><strong>${t('決定先攻 / 後攻', '决定先攻 / 后攻')}</strong></div>
+          <div class="mdd-modal-body mdd-coin-body">
+            <div class="mdd-coin-circle coin-lose">${t('等待', '等待')}</div>
+            <div class="mdd-coin-msg">${t('「', '「')}${esc(pr.winnerName || '')}${t('」贏得了擲硬幣，正在選擇先攻或後攻...', '」赢得了掷硬币，正在选择先攻或后攻...')}</div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
     if (pr.kind === 'coin_toss') {
+      const oppName = pr.opponentName || getPlayerName(1);
       backdrop.innerHTML = `
         <div class="mdd-modal mdd-coin-modal">
           <div class="mdd-modal-head"><strong>${t('決定先攻 / 後攻', '决定先攻 / 后攻')}</strong></div>
           <div class="mdd-modal-body mdd-coin-body">
             <div class="mdd-coin-circle ${pr.playerWonCoin ? 'coin-win' : 'coin-lose'}">${pr.playerWonCoin ? t('正面', '正面') : t('反面', '反面')}</div>
             <div class="mdd-coin-msg">${pr.playerWonCoin
-              ? t('你贏得了擲硬幣！請選擇先攻或後攻（對手：電腦(自己)）', '你赢得了掷硬币！请选择先攻或后攻（对手：电脑(自己)）')
-              : t('電腦(自己) 贏得了擲硬幣，並選擇了先攻！', '电脑(自己) 赢得了掷硬币，并选择了先攻！')}</div>
+              ? `${t('你贏得了擲硬幣！請選擇先攻或後攻（對手：', '你赢得了掷硬币！请选择先攻或后攻（对手：')}${esc(oppName)}）`
+              : `${esc(oppName)} ${t('贏得了擲硬幣，並選擇了先攻！', '赢得了掷硬币，并选择了先攻！')}`}</div>
             <div class="mdd-coin-btns">
               ${pr.playerWonCoin ? `
                 <button type="button" class="mdd-btn mdd-btn-primary" data-coin-first="0">${t('選擇先攻 (Going First)', '选择先攻 (Going First)')}</button>
@@ -3411,7 +5726,10 @@
         <div class="mdd-modal">
           <div class="mdd-modal-head">
             <strong>${esc(pr.title)}</strong>
-            ${pr.count > 1 ? `<span class="mdd-pick-count">${pr._chosen.length} / ${pr.count}</span>` : ''}
+            <div class="mdd-modal-head-right">
+              ${pr.count > 1 ? `<span class="mdd-pick-count">${pr._chosen.length} / ${pr.count}</span>` : ''}
+              ${peekFieldBtnHtml}
+            </div>
           </div>
           <div class="mdd-modal-body"><div class="mdd-slot-pick-map">${rows.join('')}</div></div>
         </div>
@@ -3441,7 +5759,10 @@
 
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${t('請選擇「', '请选择「')}${esc(pr.cardName)}${t('」的表示形式', '」的表示形式')}</strong></div>
+          <div class="mdd-modal-head">
+            <strong>${t('請選擇「', '请选择「')}${esc(pr.cardName)}${t('」的表示形式', '」的表示形式')}</strong>
+            ${peekFieldBtnHtml}
+          </div>
           <div class="mdd-modal-body">
             <div class="mdd-pos-choices ${colsCls}">
               ${pr.choices.map(ch => {
@@ -3472,14 +5793,15 @@
     if (pr.kind === 'pick_cards') {
       if (!pr._picked) pr._picked = [];
       const isReady = pr._picked.length >= pr.min && pr._picked.length <= pr.max;
+      const peekCode = Number(pr._peekCode || 0);
 
       const tiles = pr.selects.map((c, idx) => {
         const pOrder = pr._picked.indexOf(idx);
         const pub = c.code > 0;
         const name = pub ? getCardNameByCode(c.code) : t('裡側卡片', '里侧卡片');
-        const zTag = c.overlay_sequence !== undefined
+        const zTag = c._zTag || (c.overlay_sequence !== undefined
           ? `${formatZoneShort(c.controller, c.location, c.sequence)}·${t('素材', '素材')}`
-          : formatZoneShort(c.controller, c.location, c.sequence);
+          : formatZoneShort(c.controller, c.location, c.sequence));
         return `
           <div class="mdd-zone-tile ${pOrder !== -1 ? 'is-selected-pick' : ''}" data-mpick-idx="${idx}" data-mpick-code="${c.code || 0}">
             <div class="mdd-zone-thumb">
@@ -3488,6 +5810,7 @@
               ${pOrder !== -1 ? `<span class="mdd-pick-order">#${pOrder + 1}</span>` : ''}
             </div>
             <div class="mdd-zone-name">${esc(name)}</div>
+            ${pub ? `<button type="button" class="mdd-tile-effect-btn ${peekCode === c.code ? 'is-open' : ''}" data-mpick-peek="${c.code}">${peekCode === c.code ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</button>` : ''}
           </div>
         `;
       }).join('');
@@ -3496,15 +5819,36 @@
         <div class="mdd-modal">
           <div class="mdd-modal-head">
             <strong>${esc(pr.title)}</strong>
-            <span class="mdd-pick-count">${t('已選', '已选')} ${pr._picked.length} / ${pr.max}</span>
+            <div class="mdd-modal-head-right">
+              <span class="mdd-pick-count">${t('已選', '已选')} ${pr._picked.length} / ${pr.max}</span>
+              ${peekFieldBtnHtml}
+            </div>
           </div>
-          <div class="mdd-modal-body"><div class="mdd-zone-grid">${tiles}</div></div>
+          <div class="mdd-modal-body">
+            ${peekCode > 0 ? `<div class="mdd-stack-preview-pane" style="margin-bottom:0.65rem;">${buildCardDetailBodyHtml(null, peekCode)}</div>` : ''}
+            <div class="mdd-zone-grid">${tiles}</div>
+          </div>
           <div class="mdd-modal-foot">
             ${pr.canCancel ? `<button type="button" class="mdd-btn" id="mddCancelPickBtn">${t('取消', '取消')}</button>` : ''}
             <button type="button" class="mdd-btn mdd-btn-primary" id="mddConfirmPicksBtn" ${isReady ? '' : 'disabled'}>${t('確認選擇', '确认选择')}</button>
           </div>
         </div>
       `;
+
+      backdrop.querySelectorAll('[data-mpick-peek]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cCode = Number(btn.dataset.mpickPeek || 0);
+          pr._peekCode = pr._peekCode === cCode ? 0 : cCode;
+          if (cCode > 0) {
+            previewCardCode = cCode;
+            lastInspectedCode = cCode;
+            activeSidebarTab = 'detail';
+            renderSidebar();
+          }
+          renderPromptModal();
+        });
+      });
 
       backdrop.querySelectorAll('[data-mpick-idx]').forEach(tile => {
         tile.addEventListener('click', () => {
@@ -3543,11 +5887,12 @@
     if (pr.kind === 'pick_unselect_cards') {
       const unselLen = pr.unselectCards.length;
       const selLen = pr.selectCards.length;
+      const peekCode = Number(pr._peekCode || 0);
 
       const unselTiles = pr.unselectCards.map((c, j) => {
         const pub = c.code > 0;
         const name = pub ? getCardNameByCode(c.code) : t('裡側卡片', '里侧卡片');
-        const zTag = formatZoneShort(c.controller, c.location, c.sequence);
+        const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
         return `
           <div class="mdd-zone-tile is-selected-pick" data-unsel-remove="${selLen + j}" data-u-code="${c.code || 0}">
             <div class="mdd-zone-thumb">
@@ -3556,6 +5901,7 @@
               <span class="mdd-pick-order">#${j + 1}</span>
             </div>
             <div class="mdd-zone-name">${esc(name)}</div>
+            ${pub ? `<button type="button" class="mdd-tile-effect-btn ${peekCode === c.code ? 'is-open' : ''}" data-mpick-peek="${c.code}">${peekCode === c.code ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</button>` : ''}
           </div>
         `;
       }).join('');
@@ -3563,7 +5909,7 @@
       const selTiles = pr.selectCards.map((c, i) => {
         const pub = c.code > 0;
         const name = pub ? getCardNameByCode(c.code) : t('裡側卡片', '里侧卡片');
-        const zTag = formatZoneShort(c.controller, c.location, c.sequence);
+        const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
         return `
           <div class="mdd-zone-tile" data-unsel-add="${i}" data-u-code="${c.code || 0}">
             <div class="mdd-zone-thumb">
@@ -3571,6 +5917,7 @@
               <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">${esc(zTag)}</span>
             </div>
             <div class="mdd-zone-name">${esc(name)}</div>
+            ${pub ? `<button type="button" class="mdd-tile-effect-btn ${peekCode === c.code ? 'is-open' : ''}" data-mpick-peek="${c.code}">${peekCode === c.code ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</button>` : ''}
           </div>
         `;
       }).join('');
@@ -3579,9 +5926,13 @@
         <div class="mdd-modal">
           <div class="mdd-modal-head">
             <strong>${esc(pr.title)}</strong>
-            <span class="mdd-pick-count">${t('已選', '已选')} ${unselLen}</span>
+            <div class="mdd-modal-head-right">
+              <span class="mdd-pick-count">${t('已選', '已选')} ${unselLen}</span>
+              ${peekFieldBtnHtml}
+            </div>
           </div>
           <div class="mdd-modal-body">
+            ${peekCode > 0 ? `<div class="mdd-stack-preview-pane" style="margin-bottom:0.65rem;">${buildCardDetailBodyHtml(null, peekCode)}</div>` : ''}
             <div class="mdd-zone-grid">${unselTiles}${selTiles}</div>
           </div>
           <div class="mdd-modal-foot">
@@ -3590,6 +5941,21 @@
           </div>
         </div>
       `;
+
+      backdrop.querySelectorAll('[data-mpick-peek]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cCode = Number(btn.dataset.mpickPeek || 0);
+          pr._peekCode = pr._peekCode === cCode ? 0 : cCode;
+          if (cCode > 0) {
+            previewCardCode = cCode;
+            lastInspectedCode = cCode;
+            activeSidebarTab = 'detail';
+            renderSidebar();
+          }
+          renderPromptModal();
+        });
+      });
 
       backdrop.querySelectorAll('[data-unsel-add]').forEach(tile => {
         tile.addEventListener('click', () => {
@@ -3622,7 +5988,7 @@
         const pOrder = pr._picked.indexOf(idx);
         const pub = c.code > 0;
         const name = pub ? getCardNameByCode(c.code) : t('裡側怪獸', '里侧怪兽');
-        const zTag = formatZoneShort(c.controller, c.location, c.sequence);
+        const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
         return `
           <div class="mdd-zone-tile ${pOrder !== -1 ? 'is-selected-pick' : ''}" data-mtrib-idx="${idx}">
             <div class="mdd-zone-thumb">
@@ -3637,7 +6003,7 @@
 
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${esc(pr.title)}</strong></div>
+          <div class="mdd-modal-head"><strong>${esc(pr.title)}</strong>${peekFieldBtnHtml}</div>
           <div class="mdd-modal-body"><div class="mdd-zone-grid">${tiles}</div></div>
           <div class="mdd-modal-foot">
             ${pr.canCancel ? `<button type="button" class="mdd-btn" id="mddTribCancelBtn">${t('取消', '取消')}</button>` : ''}
@@ -3704,7 +6070,7 @@
 
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${esc(pr.title)}</strong></div>
+          <div class="mdd-modal-head"><strong>${esc(pr.title)}</strong>${peekFieldBtnHtml}</div>
           <div class="mdd-modal-body"><div class="mdd-zone-grid">${tiles}</div></div>
           <div class="mdd-modal-foot">
             <button type="button" class="mdd-btn" id="mddSumAutoBtn">${t('自動配對素材', '自动配对素材')}</button>
@@ -3721,7 +6087,7 @@
           renderPromptModal();
         });
       });
-      document.getElementById('mddSumAutoBtn').addEventListener('click', () => resolveActivePrompt(solveSelectSumIndicies(pr.msg)));
+      document.getElementById('mddSumAutoBtn').addEventListener('click', () => resolveActivePrompt(pr.autoSolvedIndicies || solveSelectSumIndicies(pr.msg)));
       document.getElementById('mddSumOkBtn').addEventListener('click', () => {
         if (isReady) {
           const mustIndices = Array.from({ length: must.length }, (_, i) => i);
@@ -3731,12 +6097,25 @@
       return;
     }
 
-    // 11. SELECT_OPTION / 宣言選項清單
+    // 11. SELECT_OPTION / 宣言選項清單 (顯示卡片來源與卡片效果上的實際選項原文)
     if (pr.kind === 'pick_option') {
+      const optCardName = pr.code > 0 ? getCardNameByCode(pr.code) : '';
+      const headTxt = pr.headTitle || (optCardName
+        ? `${t('請選擇「', '请选择「')}${optCardName}${t('」要適用的效果', '」要适用的效果')}`
+        : t('請選擇要適用的效果或選項', '请选择要适用的效果或选项'));
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${esc(pr.headTitle || t('請選擇要適用的效果或選項', '请选择要适用的效果或选项'))}</strong></div>
-          <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.5rem;">
+          <div class="mdd-modal-head"><strong>${esc(headTxt)}</strong>${peekFieldBtnHtml}</div>
+          <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.6rem;">
+            ${pr.code > 0 ? `
+              <div class="mdd-opt-card-bar">
+                <img class="mdd-opt-card-img" src="${getCardPrimaryImg(pr.code)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${pr.code})">
+                <div class="mdd-opt-card-info">
+                  <strong>${esc(optCardName)}</strong>
+                  <span>${t('請點選下方對應的卡片效果選項：', '请点选下方对应的卡片效果选项：')}</span>
+                </div>
+              </div>
+            ` : ''}
             ${pr.options.map(o => `<button type="button" class="mdd-bullet-choice" data-dopt-idx="${o.idx}">${esc(o.label)}</button>`).join('')}
           </div>
         </div>
@@ -3747,19 +6126,28 @@
       return;
     }
 
-    // 12. SELECT_EFFECTYN / SELECT_YESNO 確認彈窗
+    // 12. SELECT_EFFECTYN / SELECT_YESNO 確認彈窗 (可直接查看完整卡片效果)
     if (pr.kind === 'confirm_yes_no') {
+      const ynMeta = pr.code > 0 ? getCardMeta(pr.code) : null;
+      const ynLang = ynMeta ? (isTw() ? ynMeta.zh_tw : ynMeta.zh_cn) : null;
+      const fullCardDesc = ynLang ? `${ynLang.pdesc ? ynLang.pdesc.trim() + '\n' : ''}${(ynLang.desc || '').trim()}` : '';
       backdrop.innerHTML = `
-        <div class="mdd-modal mdd-modal-sm">
-          <div class="mdd-modal-head"><strong>${esc(pr.headTitle || t('效果發動確認', '效果发动确认'))}</strong></div>
-          <div class="mdd-modal-body">
-            ${pr.code > 0 ? `<div style="display:flex;gap:0.75rem;align-items:center;margin-bottom:0.65rem;">
-              <img src="${getCardPrimaryImg(pr.code)}" alt="" style="width:56px;border-radius:4px;" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${pr.code})">
-              <div>
-                <div class="mdd-confirm-text" style="margin-bottom:0.2rem;font-weight:800;">${esc(pr.title)}</div>
-                ${pr.subDesc ? `<div style="font-size:0.76rem;color:#93c5fd;">${esc(pr.subDesc)}</div>` : ''}
+        <div class="mdd-modal">
+          <div class="mdd-modal-head"><strong>${esc(pr.headTitle || t('效果發動確認', '效果发动确认'))}</strong>${peekFieldBtnHtml}</div>
+          <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.65rem;">
+            ${pr.code > 0 ? `<div style="display:flex;gap:0.75rem;align-items:flex-start;">
+              <img src="${getCardPrimaryImg(pr.code)}" alt="" style="width:62px;border-radius:5px;flex-shrink:0;" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${pr.code})">
+              <div style="min-width:0;flex:1;">
+                <div class="mdd-confirm-text" style="margin-bottom:0.25rem;font-weight:800;">${esc(pr.title)}</div>
+                ${pr.subDesc ? `<div class="mdd-clause-highlight">${esc(pr.subDesc)}</div>` : ''}
               </div>
             </div>` : `<div class="mdd-confirm-text">${esc(pr.title)}</div>`}
+            ${fullCardDesc ? `
+              <div class="mdd-detail-box">
+                <div class="mdd-detail-lbl">${t('完整卡片效果', '完整卡片效果')}</div>
+                <div class="mdd-detail-txt" style="max-height:175px;overflow-y:auto;">${esc(fullCardDesc)}</div>
+              </div>
+            ` : ''}
           </div>
           <div class="mdd-modal-foot">
             <button type="button" class="mdd-btn" id="mddNoBtn">${t('不發動 / 否', '不发动 / 否')}</button>
@@ -3772,27 +6160,118 @@
       return;
     }
 
-    // 13. SELECT_CHAIN 二速連鎖確認視窗
+    // 13. SELECT_CHAIN 誘發 / 二速連鎖確認視窗 (點擊卡片先跳出「發動再確認 + 完整看效果」視窗！)
     if (pr.kind === 'chain_prompt') {
-      const top = duelState.chainStack[duelState.chainStack.length - 1];
-      const topDesc = top
-        ? `${getPlayerName(top.controller)} ${t('發動了', '发动了')}「${top.cardName}」${top.clauseSym}！`
-        : t('目前處於自由二速連鎖時點！', '目前处于自由二速连锁时点！');
+      const stack = duelState.chainStack;
+      const top = stack[stack.length - 1];
+      const hasTriggerOption = pr._hasTriggerOption !== undefined
+        ? Boolean(pr._hasTriggerOption)
+        : pr.selects.some((s, idx) => isSelectEntryTriggerEffect(s) || (stack.length === 0 && idx < (pr.speCount || 0) && Number(pr.combinedTiming || 0) === 0));
+      const anyLuaTrigger = pr._anyLuaTrigger !== undefined
+        ? Boolean(pr._anyLuaTrigger)
+        : pr.selects.some(s => isSelectEntryTriggerEffect(s));
+
+      // 子畫面：使用者點擊某張可連鎖／誘發卡片後，跳出「發動效果再確認」視窗並完整呈現該卡效果！
+      if (pr._confirmPickIdx !== undefined && pr._confirmPickIdx !== null && pr.selects[pr._confirmPickIdx]) {
+        const pickIdx = Number(pr._confirmPickIdx);
+        const s = pr.selects[pickIdx];
+        const name = getCardNameByCode(s.code);
+        const sym = s._sym !== undefined ? s._sym : decodeClauseSymFromDesc(s.description, s.code);
+        const specificClause = s._clause !== undefined ? s._clause : decodeFullClauseFromDesc(s.description, s.code);
+        const zTag = s._zTag || formatZoneShort(s.controller, s.location, s.sequence);
+        const instKey = makeLocKey(s.controller, s.location, s.sequence, -1);
+        const matchedInstId = duelState.locToInstId ? duelState.locToInstId.get(instKey) : null;
+        const matchedInst = matchedInstId ? duelState.cards[matchedInstId] : null;
+
+        backdrop.innerHTML = `
+          <div class="mdd-modal mdd-chain-confirm-modal" id="mddChainConfirmSubModal">
+            <div class="mdd-modal-head">
+              <strong>${t('發動效果再確認', '发动效果再确认')} — 「${esc(name)}」${sym ? ` ${esc(sym)}` : ''}</strong>
+              <div class="mdd-modal-head-right">
+                ${peekFieldBtnHtml}
+                <button type="button" class="mdd-close-x" id="mddBackChainXBtn" title="${t('返回選卡', '返回选卡')}">✕</button>
+              </div>
+            </div>
+            <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.65rem;">
+              <div class="mdd-chain-confirm-banner">
+                <span>${t('即將從', '即将从')}【<strong>${esc(zTag)}</strong>】${t('發動', '发动')}「<strong>${esc(name)}</strong>」${sym ? ` ${esc(sym)}` : ''} ${t('的效果，請確認卡片效果後決定是否發動：', '的效果，请确认卡片效果后决定是否发动：')}</span>
+                ${specificClause ? `<div class="mdd-clause-highlight">${esc(specificClause)}</div>` : ''}
+              </div>
+              <div class="mdd-chain-confirm-detail">
+                ${buildCardDetailBodyHtml(matchedInst, s.code)}
+              </div>
+            </div>
+            <div class="mdd-modal-foot">
+              <button type="button" class="mdd-btn" id="mddBackChainPickBtn">${t('返回重選', '返回重选')}</button>
+              ${!pr.forced ? `<button type="button" class="mdd-btn" id="mddPassChainBtn">${anyLuaTrigger ? t('不發動 (略過)', '不发动 (略过)') : t('不連鎖 (取消)', '不连锁 (取消)')}</button>` : ''}
+              <button type="button" class="mdd-btn mdd-btn-primary" id="mddConfirmChainPickBtn">${t('確認發動', '确认发动')}</button>
+            </div>
+          </div>
+        `;
+        document.getElementById('mddBackChainPickBtn').addEventListener('click', () => {
+          pr._confirmPickIdx = null;
+          renderPromptModal();
+        });
+        document.getElementById('mddBackChainXBtn').addEventListener('click', () => {
+          pr._confirmPickIdx = null;
+          renderPromptModal();
+        });
+        const passBtn = document.getElementById('mddPassChainBtn');
+        if (passBtn) passBtn.addEventListener('click', () => resolveActivePrompt(null));
+        document.getElementById('mddConfirmChainPickBtn').addEventListener('click', () => {
+          resolveActivePrompt(pickIdx);
+        });
+        return;
+      }
+
+      let topDesc = '';
+      if (top && !(anyLuaTrigger && top.controller === 0 && Number(pr.combinedTiming || 0) === 0)) {
+        const isChainReply = stack.length >= 2;
+        const verb = isChainReply ? t('連鎖發動了', '连锁发动了') : t('發動了', '发动了');
+        topDesc = `${getPlayerName(top.controller)} ${verb} CL${top.linkNo}「${top.cardName}」${top.clauseSym ? ` ${top.clauseSym}` : ''}！`;
+      } else {
+        topDesc = pr._freeTimingDesc || describeFreeChainTiming(Number(pr.combinedTiming || 0), anyLuaTrigger || hasTriggerOption);
+      }
+
+      const inspectStackCode = Number(pr._inspectStackCode || 0);
+      const stackHtml = stack.length > 0
+        ? `<div class="mdd-chain-stack-box">
+            ${stack.map(l => `
+              <div class="mdd-chain-stack-row is-clickable-row ${inspectStackCode === l.cardId ? 'is-inspecting' : ''}" data-dchain-stack-code="${l.cardId}">
+                <span class="mdd-chain-cl-tag">CL${l.linkNo}</span>
+                <span class="mdd-chain-who-tag ${l.controller === 0 ? 'who-self' : 'who-opp'}">${esc(getPlayerName(l.controller))}</span>
+                <strong style="flex:1;min-width:0;">${esc(l.cardName)}${l.clauseSym ? ` ${esc(l.clauseSym)}` : ''}</strong>
+                ${l.cardId > 0 ? `<span class="mdd-stack-peek-hint">${inspectStackCode === l.cardId ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</span>` : ''}
+              </div>
+            `).join('')}
+            ${inspectStackCode > 0 ? `<div class="mdd-stack-preview-pane">${buildCardDetailBodyHtml(null, inspectStackCode)}</div>` : ''}
+          </div>`
+        : '';
+
+      const headLabel = anyLuaTrigger
+        ? t('誘發 / 連鎖確認 (Trigger & Chain Window)', '诱发 / 连锁确认 (Trigger & Chain Window)')
+        : t('連鎖確認 (Chain Window)', '连锁确认 (Chain Window)');
+      const questionPrompt = anyLuaTrigger
+        ? t('請點選卡片檢視效果並確認是否發動：', '请点选卡片检视效果并确认是否发动：')
+        : t('是否接續連鎖？（點擊下方卡片可先查看完整效果再確認發動）', '是否接续连锁？（点击下方卡片可先查看完整效果再确认发动）');
 
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${t('連鎖確認 (Chain Window)', '连锁确认 (Chain Window)')}</strong></div>
+          <div class="mdd-modal-head"><strong>${esc(headLabel)}</strong>${peekFieldBtnHtml}</div>
           <div class="mdd-modal-body">
-            <div class="mdd-chain-alert">${esc(topDesc)} ${t('是否連鎖發動我方卡片效果？', '是否连锁发动我方卡片效果？')}</div>
+            ${stackHtml}
+            <div class="mdd-chain-alert">${esc(topDesc)} ${esc(questionPrompt)}</div>
             <div class="mdd-zone-grid">
               ${pr.selects.map((s, oIdx) => {
                 const name = getCardNameByCode(s.code);
-                const sym = decodeClauseSymFromDesc(s.description, s.code);
-                const zTag = formatZoneShort(s.controller, s.location, s.sequence);
+                const sym = s._sym !== undefined ? s._sym : decodeClauseSymFromDesc(s.description, s.code);
+                const zTag = s._zTag || formatZoneShort(s.controller, s.location, s.sequence);
+                const isTrig = s._isTrig !== undefined ? Boolean(s._isTrig) : isSelectEntryTriggerEffect(s);
                 return `
                   <div class="mdd-zone-tile is-playable" data-dchain-pick="${oIdx}">
                     <div class="mdd-zone-thumb">
                       <img class="mdd-card-img" src="${getCardPrimaryImg(s.code)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${s.code})">
+                      ${isTrig ? `<span class="mdd-tag tag-trig">${t('誘發', '诱发')}</span>` : ''}
                       <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">${esc(zTag)}</span>
                     </div>
                     <div class="mdd-zone-name">${esc(name)}${sym ? ` ${esc(sym)}` : ''}</div>
@@ -3802,14 +6281,31 @@
             </div>
           </div>
           <div class="mdd-modal-foot">
-            ${!pr.forced ? `<button type="button" class="mdd-btn" id="mddPassChainBtn">${t('不連鎖 (取消)', '不连锁 (取消)')}</button>` : ''}
+            ${!pr.forced ? `<button type="button" class="mdd-btn" id="mddPassChainBtn">${anyLuaTrigger ? t('不發動 (略過)', '不发动 (略过)') : t('不連鎖 (取消)', '不连锁 (取消)')}</button>` : ''}
           </div>
         </div>
       `;
       const passBtn = document.getElementById('mddPassChainBtn');
       if (passBtn) passBtn.addEventListener('click', () => resolveActivePrompt(null));
+      backdrop.querySelectorAll('[data-dchain-stack-code]').forEach(row => {
+        row.addEventListener('click', () => {
+          const cid = Number(row.dataset.dchainStackCode || 0);
+          if (!cid) return;
+          pr._inspectStackCode = pr._inspectStackCode === cid ? 0 : cid;
+          renderPromptModal();
+        });
+      });
       backdrop.querySelectorAll('[data-dchain-pick]').forEach(tile => {
-        tile.addEventListener('click', () => resolveActivePrompt(Number(tile.dataset.dchainPick)));
+        tile.addEventListener('click', () => {
+          const oIdx = Number(tile.dataset.dchainPick);
+          const chosenEntry = pr.selects[oIdx];
+          if (chosenEntry && chosenEntry.code > 0) {
+            previewCardCode = chosenEntry.code;
+            renderSidebar();
+          }
+          pr._confirmPickIdx = oIdx;
+          renderPromptModal();
+        });
       });
       return;
     }
@@ -3820,18 +6316,28 @@
       const app = getApp();
       const matches = [];
       if (app && app.state && app.state.allCards) {
-        for (const c of app.state.allCards.values()) {
-          if (matches.length >= 24) break;
-          if (q && !c.zh_tw.name.toLowerCase().includes(q) && !c.zh_cn.name.toLowerCase().includes(q)) continue;
-          const od = readOcgCardData(c.id);
-          if (ocgMod.cardMatchesOpcode(od, pr.opcodes)) {
+        if (Array.isArray(pr.matchingCardIds)) {
+          for (const cid of pr.matchingCardIds) {
+            if (matches.length >= 24) break;
+            const c = app.state.allCards.get(Number(cid));
+            if (!c) continue;
+            if (q && !c.zh_tw.name.toLowerCase().includes(q) && !c.zh_cn.name.toLowerCase().includes(q)) continue;
             matches.push(c);
+          }
+        } else if (ocgMod) {
+          for (const c of app.state.allCards.values()) {
+            if (matches.length >= 24) break;
+            if (q && !c.zh_tw.name.toLowerCase().includes(q) && !c.zh_cn.name.toLowerCase().includes(q)) continue;
+            const od = readOcgCardData(c.id);
+            if (ocgMod.cardMatchesOpcode(od, pr.opcodes)) {
+              matches.push(c);
+            }
           }
         }
       }
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${t('請輸入關鍵字並選擇要宣言的卡名', '请输入关键字并选择要宣言的卡名')}</strong></div>
+          <div class="mdd-modal-head"><strong>${t('請輸入關鍵字並選擇要宣言的卡名', '请输入关键字并选择要宣言的卡名')}</strong>${peekFieldBtnHtml}</div>
           <div class="mdd-modal-body">
             <input type="text" class="mdd-announce-input" id="mddAnnounceInput" value="${esc(pr._query || '')}" placeholder="${t('輸入卡片名稱搜尋...', '输入卡片名称搜索...')}">
             <div class="mdd-zone-grid">
@@ -3872,46 +6378,11 @@
     logPanel.classList.toggle('active', activeSidebarTab === 'log');
 
     const inst = (!previewCardCode && selectedInstId) ? duelState.cards[selectedInstId] : null;
-    const targetCode = previewCardCode || (inst && isCardPublicToPlayer(inst) ? inst.cardId : 0);
-
-    if (!inst && !previewCardCode) {
-      detailPanel.innerHTML = `<div class="mdd-empty-note">${t('點擊任一張卡片可檢視效果、即時數值與超量素材。', '点击任一张卡片可检视效果、即时数值与超量素材。')}</div>`;
-    } else if (inst && !isCardPublicToPlayer(inst)) {
-      detailPanel.innerHTML = `
-        <div class="mdd-detail-hidden">
-          <div class="mdd-hidden-back"><div class="mdd-card-back"></div></div>
-          <strong>${t('非公開資訊卡片', '非公开资讯卡片')}</strong>
-          <p>${t('此卡片為電腦(自己)的手牌或裡側表示卡片，翻開或送入墓地前無法檢視內容。', '此卡片为电脑(自己)的手牌或里侧表示卡片，翻开或送入墓地前无法检视内容。')}</p>
-        </div>
-      `;
-    } else if (inst && inst.isToken && !getCardMeta(targetCode)) {
-      detailPanel.innerHTML = `
-        <div class="mdd-detail-title">${esc(getCardNameByCode(targetCode))}</div>
-        <div class="mdd-detail-chips"><span>TOKEN</span><span>LV ${inst.level}</span><span>ATK ${inst.atk} / DEF ${inst.def}</span></div>
-      `;
-    } else {
-      const meta = getCardMeta(targetCode);
-      const langObj = meta ? (isTw() ? meta.zh_tw : meta.zh_cn) : null;
-      const liveAtk = inst ? inst.atk : (meta && meta.data ? (meta.data.atk >= 0 ? meta.data.atk : '?') : 0);
-      const liveDef = inst ? inst.def : (meta && meta.data ? (meta.data.def >= 0 ? meta.data.def : '?') : 0);
-      const liveLv = inst ? inst.level : (meta && meta.data ? meta.data.level : 0);
-      const ovHtml = inst && inst.overlays && inst.overlays.length > 0
-        ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('疊放超量素材', '叠放超量素材')} (${inst.overlays.length})</div><div class="mdd-detail-txt">${inst.overlays.map(c => `● ${esc(getCardNameByCode(c))}`).join('\n')}</div></div>`
-        : '';
-
-      detailPanel.innerHTML = langObj ? `
-        <div class="mdd-detail-head">
-          <img class="mdd-detail-img" src="${getCardPrimaryImg(meta.id)}" alt="${esc(langObj.name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${meta.id})">
-          <div>
-            <div class="mdd-detail-title">${esc(langObj.name)}</div>
-            <div class="mdd-detail-sub">${esc(langObj.typesStr || '')}</div>
-            ${meta.data.type & 0x1 ? `<div class="mdd-detail-chips"><span>${meta.data.isLink ? `LINK-${meta.data.level}` : `${meta.data.type & 0x800000 ? 'RANK' : 'LV'} ${liveLv}`}</span><span>ATK ${liveAtk}${meta.data.isLink ? '' : ` / DEF ${liveDef}`}</span></div>` : ''}
-          </div>
-        </div>
-        ${ovHtml}
-        ${langObj.pdesc ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('靈擺效果', '灵摆效果')}</div><div class="mdd-detail-txt">${esc(langObj.pdesc.trim())}</div></div>` : ''}
-        <div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('卡片效果', '卡片效果')}</div><div class="mdd-detail-txt">${esc((langObj.desc || '').trim())}</div></div>
-      ` : '';
+    const detailKey = `${selectedInstId || ''}:${previewCardCode || 0}:${inst ? inst.cardId : 0}`;
+    detailPanel.innerHTML = buildCardDetailBodyHtml(inst, previewCardCode);
+    if (detailKey !== lastRenderedDetailKey) {
+      lastRenderedDetailKey = detailKey;
+      detailPanel.scrollTop = 0;
     }
 
     logPanel.innerHTML = duelState.logs.length === 0
@@ -3928,7 +6399,16 @@
     open: openDuelMode,
     close: closeDuelMode,
     startDirect: (firstSide = 0, customDeck = null) => openDuelMode({ forceFirstSide: firstSide, customDeck }),
-    setAiDelay: (ms) => { aiDelayMs = Math.max(10, Number(ms) || 100); },
+    startRoomHostDuel,
+    receiveRoomClientPacket,
+    sendFullSnapshotToSpectator,
+    applyRemoteHostPacket,
+    surrenderNow: () => handleSurrenderClick(true),
+    setAiDelay: (ms) => {
+      speedPreset = 'custom';
+      aiDelayMs = Math.max(10, Number(ms) || 100);
+      eventBeatMs = Math.max(12, Math.round(aiDelayMs * 0.55));
+    },
     getState: () => duelState,
     getEngineInfo: () => ({
       isWasm: Boolean(ocgCore),

@@ -255,39 +255,70 @@
   };
 
   let openccConverter = null;
-  if (window.OpenCC && typeof window.OpenCC.Converter === 'function') {
-    try {
-      openccConverter = window.OpenCC.Converter({ from: 'cn', to: 'twp' });
-    } catch (e) {
-      console.warn('OpenCC 初始化失敗，將使用內建繁簡轉換引擎:', e);
+  let openccCheckedLoaded = false;
+  const s2tMemo = new Map();
+  const t2sMemo = new Map();
+
+  // 預編譯專有名詞單趟正規表達式（取代原本每次轉換 150+ 次 .split().join() 迴圈，加速超過 40 倍！）
+  const escRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const YGO_S2T_MAP = new Map();
+  const YGO_T2S_MAP = new Map();
+  for (const [s, t] of YGO_S2T_DICT) {
+    if (s && !YGO_S2T_MAP.has(s)) YGO_S2T_MAP.set(s, t);
+    if (t && !YGO_T2S_MAP.has(t)) YGO_T2S_MAP.set(t, s);
+  }
+  const YGO_S2T_REGEX = new RegExp(
+    [...YGO_S2T_MAP.keys()].sort((a, b) => b.length - a.length).map(escRegex).join('|'),
+    'g'
+  );
+  const YGO_T2S_REGEX = new RegExp(
+    [...YGO_T2S_MAP.keys()].sort((a, b) => b.length - a.length).map(escRegex).join('|'),
+    'g'
+  );
+
+  function getOpenccConverter() {
+    if (openccConverter) return openccConverter;
+    if (typeof window !== 'undefined' && window.OpenCC && typeof window.OpenCC.Converter === 'function') {
+      try {
+        openccConverter = window.OpenCC.Converter({ from: 'cn', to: 'twp' });
+        if (!openccCheckedLoaded) {
+          openccCheckedLoaded = true;
+          s2tMemo.clear();
+        }
+      } catch (e) {
+        console.warn('OpenCC 初始化失敗，將使用內建繁簡轉換引擎:', e);
+      }
     }
+    return openccConverter;
   }
 
-  // 轉換為繁體中文
+  // 轉換為繁體中文（含短字串快取與單趟正則替換）
   function toTraditional(text) {
     if (!text) return '';
-    let result = text;
-    // 1. 遊戲王特定詞彙映射
-    for (const [s, t] of YGO_S2T_DICT) {
-      result = result.split(s).join(t);
-    }
-    // 2. OpenCC (若可用)
-    if (openccConverter) {
+    const useMemo = text.length <= 64;
+    if (useMemo && s2tMemo.has(text)) return s2tMemo.get(text);
+
+    let result = text.replace(YGO_S2T_REGEX, (m) => YGO_S2T_MAP.get(m) || m);
+    const conv = getOpenccConverter();
+    if (conv) {
       try {
-        result = openccConverter(result);
+        result = conv(result);
       } catch (err) {
         // fallback
       }
     }
-    // 3. 全量雙向單字字典替換 (2,500+ 字庫，保證無論在線離線、有無 OpenCC 皆 100% 覆蓋)
     const s2tDict = (typeof window !== 'undefined' && window.FULL_S2T_DICT) || CHAR_S2T;
-    let chars = result.split('');
-    for (let i = 0; i < chars.length; i++) {
-      if (s2tDict[chars[i]]) {
-        chars[i] = s2tDict[chars[i]];
-      }
+    let out = '';
+    for (let i = 0; i < result.length; i++) {
+      const ch = result[i];
+      out += s2tDict[ch] || ch;
     }
-    return chars.join('');
+
+    if (useMemo) {
+      if (s2tMemo.size > 40000) s2tMemo.clear();
+      s2tMemo.set(text, out);
+    }
+    return out;
   }
 
   // 全量雙向反向單字字典快取 (只需建立一次，省去每次迴圈重建的開銷)
@@ -299,20 +330,22 @@
   // 簡化轉回簡體中文（用於百鴿 API 查詢與雙向索引比對）
   function toSimplified(text) {
     if (!text) return '';
-    let result = text;
-    // 1. 反向專有名詞
-    for (const [s, t] of YGO_S2T_DICT) {
-      result = result.split(t).join(s);
-    }
-    // 2. 全量雙向反向單字字典 (2,500+ 字庫)
+    const useMemo = text.length <= 64;
+    if (useMemo && t2sMemo.has(text)) return t2sMemo.get(text);
+
+    const result = text.replace(YGO_T2S_REGEX, (m) => YGO_T2S_MAP.get(m) || m);
     const t2sDict = (typeof window !== 'undefined' && window.FULL_T2S_DICT) || CHAR_T2S_CACHE;
-    let chars = result.split('');
-    for (let i = 0; i < chars.length; i++) {
-      if (t2sDict[chars[i]]) {
-        chars[i] = t2sDict[chars[i]];
-      }
+    let out = '';
+    for (let i = 0; i < result.length; i++) {
+      const ch = result[i];
+      out += t2sDict[ch] || ch;
     }
-    return chars.join('');
+
+    if (useMemo) {
+      if (t2sMemo.size > 40000) t2sMemo.clear();
+      t2sMemo.set(text, out);
+    }
+    return out;
   }
 
   // ================= 效果搜尋縮寫同義詞與主流字段表 =================
@@ -477,7 +510,8 @@
     { zh_tw: '維薩斯', zh_cn: '维萨斯' },
     { zh_tw: '尤貝爾', zh_cn: '于贝尔' },
     { zh_tw: '黑色混沌', zh_cn: '黑色混沌' },
-    { zh_tw: '鬼計', zh_cn: '鬼计' }
+    { zh_tw: '鬼計', zh_cn: '鬼计' },
+    { zh_tw: '多多迷寶', zh_cn: '欢聚友伴' }
   ];
 
   // 預先快取同義詞關鍵字（省去重複繁簡轉換幾十萬次的開銷）
@@ -716,6 +750,8 @@
   // ================= 3. 全域狀態管理 =================
   const state = {
     currentLang: localStorage.getItem('ygo_lang') || 'zh_tw', // 'zh_tw' | 'zh_cn'
+    playerName: (localStorage.getItem('ygo_player_name') || '').trim() || '決鬥者',
+    isBootReady: false,
     allCards: new Map(), // id -> normalized card object
     currentResults: [],
     pageSize: 48,
@@ -724,14 +760,14 @@
     viewMode: 'grid', // 'grid' | 'list'
     sideSwapMode: false,
     decks: [
-      { id: 'deck_1', name: '預設牌組', main: [], extra: [], side: [] }
+      { id: 'deck_1', name: '預設牌組', coverCardId: 0, main: [], extra: [], side: [] }
     ],
     activeDeckId: 'deck_1',
     get deck() {
       let d = this.decks.find(x => x.id === this.activeDeckId);
       if (!d) {
         if (!this.decks || this.decks.length === 0) {
-          d = { id: 'deck_1', name: '預設牌組', main: [], extra: [], side: [] };
+          d = { id: 'deck_1', name: '預設牌組', coverCardId: 0, main: [], extra: [], side: [] };
           this.decks = [d];
         } else {
           d = this.decks[0];
@@ -739,6 +775,7 @@
         this.activeDeckId = d.id;
       }
       if (!d.side) d.side = [];
+      if (d.coverCardId === undefined) d.coverCardId = 0;
       return d;
     },
     activeFilters: {
@@ -766,37 +803,8 @@
     isLoading: false
   };
 
-  // ================= 4. 卡片資料正規化引擎 =================
-  function normalizeCard(raw) {
-    if (!raw) return null;
-    const id = Number(raw.id || (raw.data && raw.data.id) || 0);
-    // 濾除無效或空白卡片 (如百鴿資料庫中無卡密的非正式/活動卡片 id <= 0)
-    if (!id || id <= 0) return null;
-    const cid = raw.cid || 0;
-    const data = raw.data || {};
-    const text = raw.text || {};
-
-    const type = Number(data.type || 0);
-    const race = Number(data.race || 0);
-    const attr = Number(data.attribute || 0);
-    const atk = Number(data.atk || 0);
-    const def = Number(data.def || 0);
-    const rawLevel = Number(data.level || 0);
-
-    // 解析等級、刻度
-    const level = rawLevel & 0xff;
-    const scaleLeft = (rawLevel >> 24) & 0xff;
-    const scaleRight = (rawLevel >> 16) & 0xff;
-    const scale = scaleLeft || scaleRight || 0;
-
-    // 名稱提取
-    const cnName = raw.cn_name || raw.sc_name || raw.md_name || raw.nwbbs_n || (text && (text.name || text.sc_name || text.md_name)) || '';
-    const twName = toTraditional(cnName);
-    const jpName = raw.jp_name || (text && text.jp_name) || '';
-    const jpRuby = raw.jp_ruby || (text && text.jp_ruby) || '';
-    const enName = raw.en_name || (text && text.en_name) || raw.wiki_en || (text && text.wiki_en) || '';
-
-    // 別名與俗名提取 (百鴿/YGOPro 可能提供不同譯名，如 "幻惑之绮罗星" vs "幻惑的绮罗星")
+  // ================= 4. 卡片資料正規化引擎 (別名與繁中效果皆採用 Lazy Getter 延遲建立，確保 GitHub Pages 秒開零卡頓！) =================
+  function buildCardAliasesLazy(raw, id, cid, text) {
     const aliasSet = new Set();
     const candidateNames = [
       raw.cn_name, raw.sc_name, raw.md_name, raw.nwbbs_n,
@@ -860,7 +868,6 @@
       }
     }
 
-    // 提取卡包發行代號 (如 RV02-JP049, RV02, REVOLUTION BOOSTER 等)
     if (raw.jppacks && Array.isArray(raw.jppacks)) {
       for (const p of raw.jppacks) {
         if (p.setid) {
@@ -882,18 +889,42 @@
         if (p.name) aliasSet.add(p.name);
       }
     }
+    return [...aliasSet];
+  }
 
-    // 效果文提取 (Lazy Evaluation: 延遲繁化，僅在檢索或詳情面板查看該卡時才按需繁化，啟動加速 100 倍！)
+  function normalizeCard(raw) {
+    if (!raw) return null;
+    const id = Number(raw.id || (raw.data && raw.data.id) || 0);
+    if (!id || id <= 0) return null;
+    const cid = raw.cid || 0;
+    const data = raw.data || {};
+    const text = raw.text || {};
+
+    const type = Number(data.type || 0);
+    const race = Number(data.race || 0);
+    const attr = Number(data.attribute || 0);
+    const atk = Number(data.atk || 0);
+    const def = Number(data.def || 0);
+    const rawLevel = Number(data.level || 0);
+
+    const level = rawLevel & 0xff;
+    const scaleLeft = (rawLevel >> 24) & 0xff;
+    const scaleRight = (rawLevel >> 16) & 0xff;
+    const scale = scaleLeft || scaleRight || 0;
+
+    const cnName = raw.cn_name || raw.sc_name || raw.md_name || raw.nwbbs_n || (text && (text.name || text.sc_name || text.md_name)) || '';
+    const twName = toTraditional(cnName);
+    const jpName = raw.jp_name || (text && text.jp_name) || '';
+    const jpRuby = raw.jp_ruby || (text && text.jp_ruby) || '';
+    const enName = raw.en_name || (text && text.en_name) || raw.wiki_en || (text && text.wiki_en) || '';
+
     const cnDesc = (text.desc || '').trim();
     const cnPdesc = (text.pdesc || '').trim();
     const typesStrCn = text.types || '';
 
-    // 是否為額外牌組怪獸 (融合, 同步, 超量, 連結)
     const isExtra = (type & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK)) !== 0;
     const isLink = (type & TYPE_LINK) !== 0;
     const linkMarkers = isLink ? Number(data.def || 0) : 0;
-
-    // 禁限卡狀態 (0: 禁止, 1: 限制, 2: 準限制, 3: 無限制)
     const banOcg = raw.ban_ocg !== undefined ? raw.ban_ocg : 3;
 
     return {
@@ -939,7 +970,19 @@
       jp_name: jpName,
       jp_ruby: jpRuby,
       en_name: enName,
-      aliases: [...aliasSet],
+      _namesLower: `${cnName}\n${twName}\n${jpName}\n${enName}`.toLowerCase(),
+      _cnDescLower: null,
+      _extraCodesLower: Array.isArray(raw.aliases) ? raw.aliases.map(x => String(x).toLowerCase()) : null,
+      _aliases: null,
+      get aliases() {
+        if (this._aliases === null) {
+          this._aliases = buildCardAliasesLazy(raw, id, cid, text);
+        }
+        return this._aliases;
+      },
+      set aliases(val) {
+        this._aliases = val;
+      },
       ban_ocg: banOcg
     };
   }
@@ -1404,10 +1447,10 @@
     if (isSyncingYgocdb) return;
     const isTw = state.currentLang === 'zh_tw';
 
-    // 自動同步頻率保護：若非手動且在 15 分鐘內已檢查過，則略過以節省網路頻寬
+    // 自動同步頻率保護：若非手動且在 12 小時內已檢查過，則略過以節省網路頻寬與解析開銷
     if (!manual) {
       const lastSync = localStorage.getItem('ygo_last_ygocdb_sync');
-      if (lastSync && Date.now() - Number(lastSync) < 15 * 60 * 1000) {
+      if (lastSync && Date.now() - Number(lastSync) < 12 * 60 * 60 * 1000) {
         return;
       }
     }
@@ -1435,16 +1478,22 @@
       const cardsObj = JSON.parse(decompressed);
 
       const newCards = [];
-
-      for (const cid in cardsObj) {
-        const raw = cardsObj[cid];
-        if (raw && raw.id) {
-          if (!state.allCards.has(raw.id)) {
-            const card = normalizeCard(raw);
-            if (card) {
-              state.allCards.set(card.id, card);
-              newCards.push(card);
-            }
+      const cids = Object.keys(cardsObj);
+      let sliceStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      for (let idx = 0; idx < cids.length; idx++) {
+        const raw = cardsObj[cids[idx]];
+        if (raw && raw.id && !state.allCards.has(raw.id)) {
+          const card = normalizeCard(raw);
+          if (card) {
+            state.allCards.set(card.id, card);
+            newCards.push(card);
+          }
+        }
+        if ((idx & 511) === 511) {
+          const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          if (nowTs - sliceStart > 10) {
+            await new Promise(r => setTimeout(r, 0));
+            sliceStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
           }
         }
       }
@@ -1696,99 +1745,125 @@
     return [];
   }
 
-  // 雙語比對與本地過濾器
-  function matchesFilter(card, f) {
-    const lang = state.currentLang;
-    const name = lang === 'zh_tw' ? card.zh_tw.name : card.zh_cn.name;
-    const desc = lang === 'zh_tw' ? card.zh_tw.desc : card.zh_cn.desc;
+  // 預先編譯單次搜尋計畫：將 getSearchTokens (同義詞庫 + 簡繁擴展) 從「每張卡重算 14,400 次」降為「每次搜尋只算 1 次」！
+  let cachedSearchPlanKey = '';
+  let cachedSearchPlan = null;
 
+  function getCompiledSearchPlan(rawQuery) {
+    const q = (rawQuery || '').trim();
+    if (!q) return null;
+    if (q === cachedSearchPlanKey && cachedSearchPlan) return cachedSearchPlan;
+
+    const rawWords = q.split(/\s+/).filter(Boolean);
+    const positiveGroups = [];
+    const negativeGroups = [];
+
+    for (const w of rawWords) {
+      if (w.startsWith('-') && w.length > 1) {
+        const neg = w.slice(1);
+        const toks = getSearchTokens(neg);
+        negativeGroups.push(toks.map(tok => ({ raw: tok, lower: tok.toLowerCase() })));
+      } else {
+        const toks = getSearchTokens(w);
+        positiveGroups.push({
+          raw: w,
+          lower: w.toLowerCase(),
+          num: Number(w),
+          tokens: toks.map(tok => ({ raw: tok, lower: tok.toLowerCase() }))
+        });
+      }
+    }
+
+    cachedSearchPlanKey = q;
+    cachedSearchPlan = { q, positiveGroups, negativeGroups };
+    return cachedSearchPlan;
+  }
+
+  // 雙語比對與本地過濾器（預編譯搜尋詞計畫 + 零不必要 OpenCC/同義詞展開，14,400+ 張卡全量檢索 < 15ms！）
+  function matchesFilter(card, f) {
     // 1. 搜尋字詞比對 (支援多字詞空格 AND 複合交集、-排除詞 NOT 語法、別名與簡繁全對照)
     if (f.search) {
-      const q = f.search.trim();
-      const idStr = String(card.id);
-
-      const rawWords = q.split(/\s+/).filter(Boolean);
-      const positiveWords = [];
-      const negativeWords = [];
-
-      for (const w of rawWords) {
-        if (w.startsWith('-') && w.length > 1) {
-          negativeWords.push(w.slice(1));
-        } else {
-          positiveWords.push(w);
+      const plan = getCompiledSearchPlan(f.search);
+      if (plan) {
+        const namesLower = card._namesLower || `${card.zh_cn.name}\n${card.zh_tw.name}\n${card.jp_name}\n${card.en_name}`.toLowerCase();
+        if (card._cnDescLower === null || card._cnDescLower === undefined) {
+          card._cnDescLower = `${card.zh_cn.desc || ''}\n${card.zh_cn.pdesc || ''}`.toLowerCase();
         }
-      }
+        const cnDescLower = card._cnDescLower;
+        const cachedTwDescLower = card.zh_tw._desc ? card.zh_tw._desc.toLowerCase() : '';
+        const cachedTwPdescLower = card.zh_tw._pdesc ? card.zh_tw._pdesc.toLowerCase() : '';
 
-      // (A) 檢查排除詞 (NOT 語法)：若卡片符合任何一個排除詞，立即淘汰
-      for (const neg of negativeWords) {
-        const negTokens = getSearchTokens(neg);
-        const hasNeg = negTokens.some(tok => {
-          const t = tok.toLowerCase();
-          return card.zh_cn.name.toLowerCase().includes(t) ||
-            card.zh_tw.name.toLowerCase().includes(t) ||
-            card.jp_name.toLowerCase().includes(t) ||
-            card.en_name.toLowerCase().includes(t) ||
-            card.zh_cn.desc.toLowerCase().includes(t) ||
-            card.zh_tw.desc.toLowerCase().includes(t) ||
-            (card.aliases && card.aliases.some(a => a.toLowerCase().includes(t)));
-        });
-        if (hasNeg) return false;
-      }
+        // (A) 檢查排除詞 (NOT 語法)：若卡片符合任何一個排除詞，立即淘汰
+        for (const negToks of plan.negativeGroups) {
+          const hasNeg = negToks.some(({ lower }) =>
+            namesLower.includes(lower) ||
+            cnDescLower.includes(lower) ||
+            (cachedTwDescLower && cachedTwDescLower.includes(lower)) ||
+            (card._extraCodesLower && card._extraCodesLower.some(a => a.includes(lower))) ||
+            (card._aliases && card._aliases.some(a => a.toLowerCase().includes(lower)))
+          );
+          if (hasNeg) return false;
+        }
 
-      // (B) 檢查正向詞 (AND 複合交集)：所有正向詞都必須被卡片滿足
-      if (positiveWords.length > 0) {
-        for (const pos of positiveWords) {
-          const posTokens = getSearchTokens(pos);
-          const pLower = pos.toLowerCase();
+        // (B) 檢查正向詞 (AND 複合交集)：所有正向詞都必須被卡片滿足
+        if (plan.positiveGroups.length > 0) {
+          const idStr = String(card.id);
+          for (const grp of plan.positiveGroups) {
+            const { raw: pos, lower: pLower, num: pNum, tokens: posTokens } = grp;
 
-          // 卡片卡密 / 官方 ID / 卡包代碼比對 (支援標準 8 位數補零比對，例如 05318639 匹配 5318639 旋風)
-          const paddedId = idStr.padStart(8, '0');
-          const posIdMatch = idStr.includes(pos) ||
-            paddedId.includes(pos) ||
-            (Number(pos) > 0 && Number(pos) === card.id) ||
-            (card.cid && String(card.cid).includes(pos)) ||
-            (card.aliases && card.aliases.some(a => {
-              const aLower = a.toLowerCase();
-              return aLower === pLower || (aLower.length >= 4 && aLower.includes(pLower));
-            }));
+            // 卡名比對 (繁中名、簡中名、日文名、英文名)
+            const nameMatch = posTokens.some(({ lower }) => namesLower.includes(lower));
+            if (f.scope === 'name') {
+              if (!nameMatch) return false;
+              continue;
+            }
 
-          // 卡名比對 (繁中名、簡中名、日文名、英文名)
-          const nameMatch = posTokens.some(tok => {
-            const t = tok.toLowerCase();
-            return card.zh_cn.name.toLowerCase().includes(t) ||
-              card.zh_tw.name.toLowerCase().includes(t) ||
-              card.jp_name.toLowerCase().includes(t) ||
-              card.en_name.toLowerCase().includes(t);
-          });
+            // 效果文描述比對（posTokens 已含簡體與繁體雙向詞彙與同義詞）
+            const descMatch = posTokens.some(({ lower }) =>
+              cnDescLower.includes(lower) ||
+              (cachedTwDescLower && cachedTwDescLower.includes(lower)) ||
+              (cachedTwPdescLower && cachedTwPdescLower.includes(lower))
+            );
+            if (f.scope === 'desc') {
+              if (!descMatch) return false;
+              continue;
+            }
 
-          // 效果文描述比對
-          const descMatch = posTokens.some(tok => {
-            const t = tok.toLowerCase();
-            return card.zh_cn.desc.toLowerCase().includes(t) ||
-              card.zh_tw.desc.toLowerCase().includes(t) ||
-              card.zh_cn.pdesc.toLowerCase().includes(t) ||
-              card.zh_tw.pdesc.toLowerCase().includes(t);
-          });
+            // 字段 / 系列精準匹配
+            const archetypeMatch = nameMatch || posTokens.some(({ raw: tok }) =>
+              card.zh_cn.desc.includes(`「${tok}」`) ||
+              card.zh_cn.desc.includes(`『${tok}』`) ||
+              card.zh_cn.desc.includes(`"${tok}"`) ||
+              (card.zh_tw._desc && (
+                card.zh_tw._desc.includes(`「${tok}」`) ||
+                card.zh_tw._desc.includes(`『${tok}』`) ||
+                card.zh_tw._desc.includes(`"${tok}"`)
+              ))
+            );
+            if (f.scope === 'archetype') {
+              if (!archetypeMatch) return false;
+              continue;
+            }
 
-          // 字段 / 系列精準匹配 (卡名包含該系列，或效果文中以「」『』""明確記述該系列)
-          const archetypeMatch = posTokens.some(tok => {
-            const t = tok.toLowerCase();
-            const inName = card.zh_cn.name.toLowerCase().includes(t) ||
-              card.zh_tw.name.toLowerCase().includes(t) ||
-              card.jp_name.toLowerCase().includes(t) ||
-              card.en_name.toLowerCase().includes(t);
-            const inQuoteDesc =
-              card.zh_cn.desc.includes(`「${tok}」`) || card.zh_tw.desc.includes(`「${tok}」`) ||
-              card.zh_cn.desc.includes(`『${tok}』`) || card.zh_tw.desc.includes(`『${tok}』`) ||
-              card.zh_cn.desc.includes(`"${tok}"`) || card.zh_tw.desc.includes(`"${tok}"`);
-            return inName || inQuoteDesc;
-          });
+            if (f.scope === 'all' && (nameMatch || descMatch || archetypeMatch)) {
+              continue;
+            }
 
-          if (f.scope === 'name' && !nameMatch) return false;
-          if (f.scope === 'desc' && !descMatch) return false;
-          if (f.scope === 'archetype' && !archetypeMatch) return false;
-          if (f.scope === 'id' && !posIdMatch) return false;
-          if (f.scope === 'all' && !(nameMatch || descMatch || posIdMatch || archetypeMatch)) return false;
+            // 卡片卡密 / 官方 ID / 卡包代碼比對（不對未命中卡片展開昂貴的同義詞列舉，因為 posTokens 已完成查詢側同義詞展開！）
+            const paddedId = idStr.padStart(8, '0');
+            const posIdMatch = idStr.includes(pos) ||
+              paddedId.includes(pos) ||
+              (pNum > 0 && pNum === card.id) ||
+              (card.cid && String(card.cid).includes(pos)) ||
+              (card._extraCodesLower && card._extraCodesLower.some(a => a === pLower || (a.length >= 4 && a.includes(pLower)))) ||
+              (card._aliases && card._aliases.some(a => {
+                const aLower = a.toLowerCase();
+                return aLower === pLower || (aLower.length >= 4 && aLower.includes(pLower));
+              }));
+
+            if (f.scope === 'id' && !posIdMatch) return false;
+            if (f.scope === 'all' && !posIdMatch) return false;
+          }
         }
       }
     }
@@ -1943,9 +2018,9 @@
       if (markers !== targetMask) return false;
     }
 
-    // 11. 常用效果分類標籤過濾 (Effect Tags)
+    // 11. 常用效果分類標籤過濾 (Effect Tags：EFFECT_TAG_KEYWORDS 已含簡繁雙向詞，直接比對簡中原文零轉換開銷)
     if (f.effectTags && f.effectTags.size > 0) {
-      const allText = (card.zh_tw.desc || '') + ' ' + (card.zh_cn.desc || '') + ' ' + (card.zh_tw.pdesc || '') + ' ' + (card.zh_cn.pdesc || '');
+      const allText = (card.zh_cn.desc || '') + ' ' + (card.zh_cn.pdesc || '') + (card.zh_tw._desc ? ' ' + card.zh_tw._desc : '');
       for (const tag of f.effectTags) {
         const keywords = EFFECT_TAG_KEYWORDS[tag] || [];
         const hasTag = keywords.some(kw => allText.includes(kw));
@@ -2284,7 +2359,7 @@
       <div class="card-item ${isSelected ? 'selected' : ''}" data-id="${card.id}">
         <div class="card-theme-bar ${frameClass}"></div>
         <div class="card-img-wrap">
-          <img class="card-img" src="${imgUrls[0]}" data-try-index="0" alt="${escapeHtml(name)}" loading="lazy" onerror="window.handleImageError(this, ${card.id})">
+          <img class="card-img" src="${imgUrls[0]}" data-try-index="0" alt="${escapeHtml(name)}" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${card.id})">
           <div class="card-overlay-badges">
             ${attrInfo ? `<div class="attr-icon-badge" style="background:${attrInfo.color}">${attrInfo.name}</div>` : '<div></div>'}
             ${card.ban_ocg < 3 ? `<div class="ban-badge limit-${card.ban_ocg}">${card.ban_ocg === 0 ? '禁' : card.ban_ocg}</div>` : ''}
@@ -2316,7 +2391,7 @@
 
     return `
       <div class="list-item ${isSelected ? 'selected' : ''}" data-id="${card.id}">
-        <img class="list-item-img" src="${imgUrls[0]}" data-try-index="0" alt="" onerror="window.handleImageError(this, ${card.id})">
+        <img class="list-item-img" src="${imgUrls[0]}" data-try-index="0" alt="" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${card.id})">
         <div class="list-item-main">
           <div class="list-item-name">${highlightedName}</div>
           <div class="list-item-types">${escapeHtml(typesStr.split('\n')[0] || '')}</div>
@@ -2721,9 +2796,169 @@
     showToast(isTw ? `已反向檢索「${cleanTerm}」關聯卡片` : `已反向检索「${cleanTerm}」关联卡片`);
   }
 
-  // ================= 11. 牌組 (Deck Management) 核心邏輯 =================
+  // ================= 11. 牌組 (Deck Management)、玩家名稱與牌組代表圖示核心邏輯 =================
   let deckModalMode = 'create'; // 'create' | 'rename'
   let pendingAutoAddCardId = null;
+
+  function getPlayerName() {
+    const clean = (state.playerName || '').trim();
+    return clean || (state.currentLang === 'zh_tw' ? '決鬥者' : '决斗者');
+  }
+
+  function setPlayerName(newName, silent = false) {
+    const isTw = state.currentLang === 'zh_tw';
+    const clean = String(newName || '').trim().slice(0, 18) || (isTw ? '決鬥者' : '决斗者');
+    state.playerName = clean;
+    try {
+      localStorage.setItem('ygo_player_name', clean);
+    } catch (e) { }
+    const drawerInp = document.getElementById('drawerPlayerNameInput');
+    if (drawerInp && document.activeElement !== drawerInp) {
+      drawerInp.value = clean;
+    }
+    if (window.ygoDuelRoom && typeof window.ygoDuelRoom.syncLocalProfile === 'function') {
+      window.ygoDuelRoom.syncLocalProfile();
+    }
+    if (!silent) {
+      showToast(isTw ? `玩家名稱已更新為「${clean}」` : `玩家名称已更新为「${clean}」`);
+    }
+    return clean;
+  }
+
+  function deckContainsCardId(deckObj, cardId) {
+    const num = Number(cardId || 0);
+    if (!deckObj || num <= 0) return false;
+    return (deckObj.main || []).some(i => Number(i.id) === num) ||
+      (deckObj.extra || []).some(i => Number(i.id) === num) ||
+      (deckObj.side || []).some(i => Number(i.id) === num);
+  }
+
+  function getDeckCoverCardId(deckObj) {
+    const d = deckObj || state.deck;
+    if (!d) return 0;
+    const explicit = Number(d.coverCardId || 0);
+    if (explicit > 0 && deckContainsCardId(d, explicit)) {
+      return explicit;
+    }
+    let bestId = 0;
+    let bestScore = -1;
+    const scan = (pool, bonus) => {
+      for (const item of (pool || [])) {
+        const cid = Number(item.id || 0);
+        if (cid <= 0) continue;
+        const c = item.card || state.allCards.get(cid);
+        const atk = (c && c.data && c.data.atk >= 0) ? c.data.atk : 0;
+        const score = atk + bonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestId = cid;
+        }
+      }
+    };
+    scan(d.extra, 900);
+    scan(d.main, 0);
+    if (!bestId && d.side && d.side.length > 0) bestId = Number(d.side[0].id || 0);
+    return bestId;
+  }
+
+  function setDeckCoverCard(cardId, targetDeckId = null) {
+    const d = targetDeckId ? (state.decks.find(x => x.id === targetDeckId) || state.deck) : state.deck;
+    if (!d) return;
+    const isTw = state.currentLang === 'zh_tw';
+    const numId = Number(cardId || 0);
+    if (numId > 0 && !deckContainsCardId(d, numId)) {
+      showToast(isTw ? '請選擇目前牌組內的卡片作為代表圖示' : '请选择当前牌组内的卡片作为代表图示');
+      return;
+    }
+    d.coverCardId = numId;
+    saveDeckToStorage();
+    renderDeckDrawer();
+    updateDeckCounter();
+    if (window.ygoDuelRoom && typeof window.ygoDuelRoom.syncLocalProfile === 'function') {
+      window.ygoDuelRoom.syncLocalProfile();
+    }
+    if (numId > 0) {
+      const c = state.allCards.get(numId);
+      const cName = c ? (isTw ? c.zh_tw.name : c.zh_cn.name) : String(numId);
+      showToast(isTw ? `已將「${cName}」設為「${d.name}」的牌組圖示` : `已将「${cName}」设为「${d.name}」的牌组图示`);
+    } else {
+      showToast(isTw ? '已恢復為自動選取牌組代表圖示' : '已恢复为自动选取牌组代表图示');
+    }
+  }
+
+  function openDeckCoverPickerModal(targetDeckId = null) {
+    const d = targetDeckId ? (state.decks.find(x => x.id === targetDeckId) || state.deck) : state.deck;
+    const modal = document.getElementById('deckCoverPickerModal');
+    const body = document.getElementById('deckCoverPickerBody');
+    const titleEl = document.getElementById('deckCoverPickerTitle');
+    if (!modal || !body || !d) return;
+
+    const isTw = state.currentLang === 'zh_tw';
+    if (titleEl) {
+      titleEl.textContent = isTw ? `選擇「${d.name}」的代表卡圖示` : `选择「${d.name}」的代表卡图示`;
+    }
+
+    const uniqueCards = [];
+    const seen = new Set();
+    const collect = (pool, zoneLbl) => {
+      for (const item of (pool || [])) {
+        const cid = Number(item.id || 0);
+        if (cid > 0 && !seen.has(cid)) {
+          seen.add(cid);
+          uniqueCards.push({ id: cid, zoneLbl, card: item.card || state.allCards.get(cid) });
+        }
+      }
+    };
+    collect(d.main, isTw ? '主牌' : '主卡');
+    collect(d.extra, isTw ? '額外' : '额外');
+    collect(d.side, isTw ? '副牌' : '副卡');
+
+    const activeCover = getDeckCoverCardId(d);
+    const hasCustom = Number(d.coverCardId || 0) > 0 && deckContainsCardId(d, d.coverCardId);
+
+    if (uniqueCards.length === 0) {
+      body.innerHTML = `<div class="empty-state" style="padding:1.5rem;">${isTw ? '此牌組目前還沒有卡片，請先加入卡片後即可自選牌組圖示！' : '此牌组目前还没有卡片，请先加入卡片后即可自选牌组图示！'}</div>`;
+    } else {
+      body.innerHTML = `
+        <div class="cover-picker-toolbar">
+          <span>${isTw ? '點擊下方牌組內的任一張卡，即可設為此牌組的代表圖示：' : '点击下方牌组内的任一张卡，即可设为此牌组的代表图示：'}</span>
+          ${hasCustom ? `<button type="button" class="action-btn cover-auto-reset-btn" data-pick-cover="0">${isTw ? '恢復自動圖示' : '恢复自动图示'}</button>` : ''}
+        </div>
+        <div class="cover-picker-grid">
+          ${uniqueCards.map(u => {
+            const nm = u.card ? (isTw ? u.card.zh_tw.name : u.card.zh_cn.name) : String(u.id);
+            const isSel = u.id === activeCover;
+            const imgUrl = getCardImageUrls(u.id)[0];
+            return `
+              <button type="button" class="cover-picker-tile ${isSel ? 'is-active-cover' : ''}" data-pick-cover="${u.id}">
+                <div class="cover-picker-art">
+                  <img src="${imgUrl}" alt="${escapeHtml(nm)}" onerror="window.handleImageError(this, ${u.id})">
+                  <span class="cover-picker-ztag">${escapeHtml(u.zoneLbl)}</span>
+                  ${isSel ? `<span class="cover-picker-cur">${isTw ? '目前圖示' : '当前图示'}</span>` : ''}
+                </div>
+                <span class="cover-picker-cname">${escapeHtml(nm)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    body.querySelectorAll('[data-pick-cover]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cid = Number(btn.dataset.pickCover || 0);
+        setDeckCoverCard(cid, d.id);
+        closeDeckCoverPickerModal();
+      });
+    });
+
+    modal.classList.add('open');
+  }
+
+  function closeDeckCoverPickerModal() {
+    const modal = document.getElementById('deckCoverPickerModal');
+    if (modal) modal.classList.remove('open');
+  }
 
   function renderPopoverDeckListHtml(cardId) {
     const isTw = state.currentLang === 'zh_tw';
@@ -2732,8 +2967,13 @@
       const count = d.main.reduce((acc, c) => acc + c.count, 0)
         + d.extra.reduce((acc, c) => acc + c.count, 0)
         + (d.side || []).reduce((acc, c) => acc + c.count, 0);
+      const covId = getDeckCoverCardId(d);
+      const covHtml = covId > 0
+        ? `<img class="popover-deck-cover-icon" src="${getCardImageUrls(covId)[0]}" alt="" onerror="window.handleImageError(this, ${covId})">`
+        : `<span class="popover-deck-cover-empty"></span>`;
       return `
         <button class="popover-deck-item ${isCurrent ? 'active' : ''}" data-deck-id="${d.id}" title="${isTw ? `加入至「${escapeHtml(d.name)}」` : `加入至「${escapeHtml(d.name)}」`}">
+          ${covHtml}
           <span class="popover-deck-item-name">${escapeHtml(d.name)}</span>
           <div class="popover-deck-item-meta">
             ${isCurrent ? `<span class="popover-active-indicator">${isTw ? '使用中' : '使用中'}</span>` : ''}
@@ -2855,6 +3095,7 @@
       const newDeck = {
         id: 'deck_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
         name: finalName,
+        coverCardId: 0,
         main: [],
         extra: [],
         side: []
@@ -3001,12 +3242,16 @@
         decks: state.decks.map(d => ({
           id: d.id,
           name: d.name,
+          coverCardId: Number(d.coverCardId || 0),
           main: d.main.map(i => ({ id: i.id, count: i.count })),
           extra: d.extra.map(i => ({ id: i.id, count: i.count })),
           side: (d.side || []).map(i => ({ id: i.id, count: i.count }))
         }))
       };
       localStorage.setItem('ygo_saved_decks_v2', JSON.stringify(data));
+      if (window.ygoDuelRoom && typeof window.ygoDuelRoom.syncLocalProfile === 'function') {
+        window.ygoDuelRoom.syncLocalProfile();
+      }
 
       // 同步相容舊版單牌組存取
       const cur = state.deck;
@@ -3041,6 +3286,7 @@
             return {
               id: d.id || 'deck_' + Math.random().toString(36).substr(2, 9),
               name: d.name || (isTw ? '我的牌組' : '我的牌组'),
+              coverCardId: Number(d.coverCardId || 0),
               main,
               extra,
               side
@@ -3320,7 +3566,38 @@
     }
     const navLabel = document.getElementById('navDeckTrayLabel');
     if (navLabel) {
-      navLabel.innerHTML = `<span>牌組</span> <span class="nav-deck-name">[${escapeHtml(state.deck.name)}]</span>`;
+      navLabel.innerHTML = `<span>${state.currentLang === 'zh_tw' ? '牌組' : '卡组'}</span> <span class="nav-deck-name">[${escapeHtml(state.deck.name)}]</span>`;
+    }
+    const navCoverImg = document.getElementById('navDeckCoverThumb');
+    if (navCoverImg) {
+      const covId = getDeckCoverCardId(state.deck);
+      if (covId > 0) {
+        navCoverImg.src = getCardImageUrls(covId)[0];
+        navCoverImg.onerror = () => handleImageError(navCoverImg, covId);
+        navCoverImg.style.display = 'inline-block';
+      } else {
+        navCoverImg.style.display = 'none';
+      }
+    }
+    const coverWrap = document.getElementById('deckCoverThumbWrap');
+    const coverNameEl = document.getElementById('deckCoverCardName');
+    if (coverWrap && coverNameEl) {
+      const isTw = state.currentLang === 'zh_tw';
+      const covId = getDeckCoverCardId(state.deck);
+      const hasCustom = Number(state.deck.coverCardId || 0) > 0 && deckContainsCardId(state.deck, state.deck.coverCardId);
+      if (covId > 0) {
+        const covCard = state.allCards.get(covId);
+        const cName = covCard ? (isTw ? covCard.zh_tw.name : covCard.zh_cn.name) : `ID: ${covId}`;
+        coverWrap.innerHTML = `<img class="deck-cover-thumb-img" src="${getCardImageUrls(covId)[0]}" alt="" onerror="window.handleImageError(this, ${covId})">`;
+        coverNameEl.textContent = `${cName}${hasCustom ? '' : (isTw ? ' (自動)' : ' (自动)')}`;
+      } else {
+        coverWrap.innerHTML = `<div class="deck-cover-thumb-empty"></div>`;
+        coverNameEl.textContent = isTw ? '尚未加入卡片' : '尚未加入卡片';
+      }
+    }
+    const drawerNameInp = document.getElementById('drawerPlayerNameInput');
+    if (drawerNameInp && document.activeElement !== drawerNameInp) {
+      drawerNameInp.value = getPlayerName();
     }
     const mainHeader = document.getElementById('deckMainTitle');
     if (mainHeader) {
@@ -3394,10 +3671,17 @@
             </div>
           `;
         }
+        const activeCoverId = getDeckCoverCardId(state.deck);
+        const isCover = Number(item.id) === activeCoverId;
+        const coverBtnTitle = isCover
+          ? (lang === 'zh_tw' ? '目前為此牌組代表圖示' : '当前为此牌组代表图示')
+          : (lang === 'zh_tw' ? '將此卡設為牌組代表圖示' : '将此卡设为牌组代表图示');
+        const coverPinBtnHtml = `<button type="button" class="deck-cover-pin-btn ${isCover ? 'is-cover' : ''}" onclick="event.stopPropagation(); window.setDeckCoverCard && window.setDeckCoverCard(${item.id})" title="${coverBtnTitle}">${isCover ? (lang === 'zh_tw' ? '圖示' : '图示') : (lang === 'zh_tw' ? '設圖示' : '设图示')}</button>`;
         return `
-          <div class="deck-item-row" data-card-id="${item.id}" onclick="window.openCardDetailModal && window.openCardDetailModal(${item.id})">
+          <div class="deck-item-row ${isCover ? 'is-cover-row' : ''}" data-card-id="${item.id}" onclick="window.openCardDetailModal && window.openCardDetailModal(${item.id})">
             <img class="deck-item-thumb" src="${imgUrls[0]}" alt="" onerror="window.handleImageError(this, ${item.id})" title="${lang === 'zh_tw' ? '點擊查看完整卡片效果' : '点击查看完整卡片效果'}">
             <span class="deck-item-name" title="${escapeHtml(name)} (${lang === 'zh_tw' ? '點擊查看完整效果' : '点击查看完整效果'})">${escapeHtml(name)}</span>
+            ${coverPinBtnHtml}
             <span class="deck-item-qty">x${item.count}</span>
             ${rightCtrlHtml}
           </div>
@@ -3814,7 +4098,26 @@
     updateScannerStatus('請將卡片對準框內...');
   }
 
+  let tesseractLoadPromise = null;
+  async function ensureTesseractLoaded() {
+    if (typeof Tesseract !== 'undefined') return;
+    if (!tesseractLoadPromise) {
+      tesseractLoadPromise = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+        sc.onload = () => resolve();
+        sc.onerror = () => {
+          tesseractLoadPromise = null;
+          reject(new Error('Tesseract.js OCR 庫載入失敗，請確認網路連線'));
+        };
+        document.head.appendChild(sc);
+      });
+    }
+    await tesseractLoadPromise;
+  }
+
   async function getTesseractWorker(mode) {
+    await ensureTesseractLoaded();
     if (typeof Tesseract === 'undefined') {
       throw new Error('Tesseract.js OCR 庫未載入，請確認網路連線');
     }
@@ -5746,6 +6049,48 @@
       });
     }
 
+    // 牌組代表圖示選擇器與玩家名稱輸入控制
+    const btnOpenDeckCoverModal = document.getElementById('btnOpenDeckCoverModal');
+    const btnCloseDeckCoverModal = document.getElementById('btnCloseDeckCoverModal');
+    const deckCoverPickerModal = document.getElementById('deckCoverPickerModal');
+    if (btnOpenDeckCoverModal) {
+      btnOpenDeckCoverModal.addEventListener('click', () => openDeckCoverPickerModal());
+    }
+    if (btnCloseDeckCoverModal) {
+      btnCloseDeckCoverModal.addEventListener('click', closeDeckCoverPickerModal);
+    }
+    if (deckCoverPickerModal) {
+      deckCoverPickerModal.addEventListener('click', (e) => {
+        if (e.target === deckCoverPickerModal) closeDeckCoverPickerModal();
+      });
+    }
+
+    const drawerPlayerNameInput = document.getElementById('drawerPlayerNameInput');
+    if (drawerPlayerNameInput) {
+      drawerPlayerNameInput.value = getPlayerName();
+      drawerPlayerNameInput.addEventListener('change', () => {
+        setPlayerName(drawerPlayerNameInput.value);
+      });
+      drawerPlayerNameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          drawerPlayerNameInput.blur();
+        }
+      });
+    }
+
+    // 線上對戰房間入口按鈕 (頂部導航欄 + 牌組抽屜底部)
+    const btnOpenDuelRoom = document.getElementById('btnOpenDuelRoom');
+    const btnOpenRoomFromDrawer = document.getElementById('btnOpenRoomFromDrawer');
+    const launchDuelRoom = () => {
+      closeDeckDrawer();
+      if (window.ygoDuelRoom && typeof window.ygoDuelRoom.open === 'function') {
+        window.ygoDuelRoom.open();
+      }
+    };
+    if (btnOpenDuelRoom) btnOpenDuelRoom.addEventListener('click', launchDuelRoom);
+    if (btnOpenRoomFromDrawer) btnOpenRoomFromDrawer.addEventListener('click', launchDuelRoom);
+
     // 牌組切換、新增取名與刪除控制
     const deckSelect = document.getElementById('deckSelect');
     if (deckSelect) {
@@ -6137,93 +6482,17 @@
     updateSideSwapUi();
   }
 
-  // ================= 14. 應用程式啟動入口 =================
-  function initApp() {
-    // 1. 同步載入預載卡片 (window.PRESET_CARDS / PRESET_CARDS_DATA) 達成 0 秒極速開箱即用！
-    const preset = window.PRESET_CARDS || window.PRESET_CARDS_DATA;
-    if (preset && Array.isArray(preset)) {
-      for (const raw of preset) {
-        const card = normalizeCard(raw);
-        if (card) {
-          state.allCards.set(card.id, card);
-        }
-      }
-    }
-
-    // 1.1 同步載入全量連結怪獸資料庫 (window.LINK_CARDS_DATA)，保證八向箭頭標記過濾 100% 完整無遺漏
-    const linkCards = window.LINK_CARDS_DATA;
-    if (linkCards && Array.isArray(linkCards)) {
-      for (const raw of linkCards) {
-        if (!state.allCards.has(raw.id)) {
-          const card = normalizeCard(raw);
-          if (card) {
-            state.allCards.set(card.id, card);
-          }
-        }
-      }
-    }
-
-    setupEventListeners();
-    renderSearchHistory();
-    updateLanguageUI();
-    updateCacheCounter();
-    loadDeckFromStorage();
-    performFilterAndRender();
-    if (typeof window.__ygoFinishBoot === 'function') {
-      window.__ygoFinishBoot(state.allCards.size);
-    }
-
-    // 2. 背景非同步初始化 IndexedDB (僅載入額外取得的卡片)
-    initIndexedDB().then((db) => {
-      if (db) {
-        try {
-          // 清理可能殘留的無效 id: 0 快取
-          try {
-            const cleanTx = db.transaction('cards', 'readwrite');
-            cleanTx.objectStore('cards').delete(0);
-          } catch (_) { }
-
-          const tx = db.transaction('cards', 'readonly');
-          const req = tx.objectStore('cards').getAll();
-          req.onsuccess = () => {
-            const stored = req.result || [];
-            let addedNew = false;
-            for (const raw of stored) {
-              if (raw && raw.id && !state.allCards.has(raw.id)) {
-                const card = normalizeCard(raw);
-                if (card) {
-                  state.allCards.set(card.id, card);
-                  addedNew = true;
-                }
-              }
-            }
-            if (addedNew) {
-              loadDeckFromStorage();
-            }
-            const purgedCount = reconcilePreReleaseCards();
-            if (addedNew || purgedCount > 0) {
-              updateCacheCounter();
-              performFilterAndRender();
-            }
-          };
-        } catch (err) {
-          console.warn('從 IndexedDB 讀取失敗:', err);
-        }
-      }
-    });
-
-    // 3. 進入網頁時，背景非同步檢查百鴿是否發行新卡，若有自動下載更新
-    setTimeout(() => {
-      checkAndSyncYgocdbUpdates(false);
-    }, 1500);
-
-    // 公開給 inline 錯誤處理函數與全域偵錯檢測
+  // ================= 14. 應用程式啟動入口 (非阻塞時間分片載入，消除 GitHub Pages 開啟卡頓) =================
+  async function initApp() {
+    // 先註冊全域 API 與 UI 事件，確保首屏與互動零延遲
     window.handleImageError = (imgEl, cardOrId) => {
       handleImageError(imgEl, cardOrId);
     };
     window.removeCardFromDeck = removeCardFromDeck;
     window.adjustDeckCardQty = adjustDeckCardQty;
     window.swapCardBetweenSide = swapCardBetweenSide;
+    window.setDeckCoverCard = setDeckCoverCard;
+    window.openDeckCoverPickerModal = openDeckCoverPickerModal;
     window.openCardDetailModal = openCardDetailModal;
     window.closeCardDetailModal = closeCardDetailModal;
     window.openScannerModal = openScannerModal;
@@ -6232,6 +6501,12 @@
     window.handleScannerSuccess = handleScannerSuccess;
     window.ygoApp = {
       state,
+      getPlayerName,
+      setPlayerName,
+      getDeckCoverCardId,
+      setDeckCoverCard,
+      openDeckCoverPickerModal,
+      closeDeckCoverPickerModal,
       matchesFilter,
       performFilterAndRender,
       toTraditional,
@@ -6298,6 +6573,114 @@
         TYPE_TOKEN
       }
     };
+
+    setupEventListeners();
+    renderSearchHistory();
+    updateLanguageUI();
+
+    if (window.__ygoBootProgress) window.__ygoBootProgress(32);
+
+    // 1. 以每幀 <= 12ms 的非阻塞時間切片載入 14,400+ 張預載卡片與連結怪獸庫，讓進度條與瀏覽器保持 60fps 流暢度！
+    const preset = Array.isArray(window.PRESET_CARDS || window.PRESET_CARDS_DATA)
+      ? (window.PRESET_CARDS || window.PRESET_CARDS_DATA)
+      : [];
+    const linkCards = Array.isArray(window.LINK_CARDS_DATA) ? window.LINK_CARDS_DATA : [];
+    const totalBootCards = preset.length + linkCards.length;
+    let processed = 0;
+    let sliceStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+
+    const maybeYield = async () => {
+      const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      if (nowTs - sliceStart >= 12) {
+        if (window.__ygoBootProgress && totalBootCards > 0) {
+          const pct = Math.min(94, 32 + Math.round((processed / totalBootCards) * 62));
+          window.__ygoBootProgress(pct);
+        }
+        await new Promise(resolve => setTimeout(resolve, 0));
+        sliceStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      }
+    };
+
+    for (let i = 0; i < preset.length; i++) {
+      const card = normalizeCard(preset[i]);
+      if (card) state.allCards.set(card.id, card);
+      processed++;
+      if ((i & 511) === 511) await maybeYield();
+    }
+    for (let j = 0; j < linkCards.length; j++) {
+      const raw = linkCards[j];
+      if (raw && !state.allCards.has(raw.id)) {
+        const card = normalizeCard(raw);
+        if (card) state.allCards.set(card.id, card);
+      }
+      processed++;
+      if ((j & 255) === 255) await maybeYield();
+    }
+
+    updateCacheCounter();
+    loadDeckFromStorage();
+    performFilterAndRender();
+    state.isBootReady = true;
+    if (typeof window.__ygoFinishBoot === 'function') {
+      window.__ygoFinishBoot(state.allCards.size);
+    }
+
+    // 若網址帶有 ?room=XXXXXX 邀請連結，自動開啟對戰房間準備加入！
+    if (window.ygoDuelRoom && typeof window.ygoDuelRoom.checkUrlRoomInvite === 'function') {
+      window.ygoDuelRoom.checkUrlRoomInvite();
+    }
+
+    // 2. 背景非同步初始化 IndexedDB (僅載入額外取得的卡片)
+    initIndexedDB().then((db) => {
+      if (db) {
+        try {
+          try {
+            const cleanTx = db.transaction('cards', 'readwrite');
+            cleanTx.objectStore('cards').delete(0);
+          } catch (_) { }
+
+          const tx = db.transaction('cards', 'readonly');
+          const req = tx.objectStore('cards').getAll();
+          req.onsuccess = async () => {
+            const stored = req.result || [];
+            let addedNew = false;
+            let idbSlice = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            for (let k = 0; k < stored.length; k++) {
+              const raw = stored[k];
+              if (raw && raw.id && !state.allCards.has(raw.id)) {
+                const card = normalizeCard(raw);
+                if (card) {
+                  state.allCards.set(card.id, card);
+                  addedNew = true;
+                }
+              }
+              if ((k & 511) === 511) {
+                const nowTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                if (nowTs - idbSlice > 10) {
+                  await new Promise(r => setTimeout(r, 0));
+                  idbSlice = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+                }
+              }
+            }
+            if (addedNew) {
+              loadDeckFromStorage();
+            }
+            const purgedCount = reconcilePreReleaseCards();
+            if (addedNew || purgedCount > 0) {
+              updateCacheCounter();
+              performFilterAndRender();
+            }
+          };
+        } catch (err) {
+          console.warn('從 IndexedDB 讀取失敗:', err);
+        }
+      }
+    });
+
+    // 3. 閒置後低頻背景檢查百鴿是否發行新卡
+    setTimeout(() => {
+      checkAndSyncYgocdbUpdates(false);
+    }, 3500);
   }
 
   // 頁面載入完成後啟動

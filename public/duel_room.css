@@ -1,0 +1,753 @@
+/**
+ * 線上多人對戰房間與觀戰大廳樣式 (duel_room.css)
+ */
+
+.droom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3100;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(3, 7, 18, 0.82);
+  backdrop-filter: blur(6px);
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", sans-serif;
+  color: #f1f5f9;
+}
+
+.droom-overlay.active {
+  display: flex;
+}
+
+.droom-dialog {
+  width: 100%;
+  max-width: 920px;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #0c162c 0%, #070d1c 100%);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.88), 0 0 28px rgba(14, 165, 233, 0.16);
+  overflow: hidden;
+}
+
+.droom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.15rem;
+  background: rgba(15, 23, 42, 0.94);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+}
+
+.droom-head-left {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.droom-head-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+}
+
+.droom-net-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+  white-space: nowrap;
+}
+
+.droom-net-badge.is-connecting {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fde68a;
+}
+
+.droom-head-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.droom-close-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.6);
+  color: #cbd5e1;
+  font-size: 0.95rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.droom-close-btn:hover {
+  border-color: #f43f5e;
+  color: #ffffff;
+  background: rgba(225, 29, 72, 0.32);
+}
+
+.droom-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+/* 個人名片與出戰牌組設定列 */
+.droom-profile-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 0.85rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 11px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.droom-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.droom-lbl {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #93c5fd;
+  letter-spacing: 0.03em;
+}
+
+.droom-input,
+.droom-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 0.7rem;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(7, 12, 24, 0.95);
+  color: #f8fafc;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.droom-input:focus,
+.droom-select:focus {
+  outline: none;
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18);
+}
+
+.droom-deck-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.droom-cover-box {
+  position: relative;
+  width: 44px;
+  height: 64px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1.5px solid rgba(251, 191, 36, 0.65);
+  background: #091020;
+  flex-shrink: 0;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.65);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.droom-cover-box:hover {
+  transform: scale(1.05);
+  border-color: #fde047;
+}
+
+.droom-cover-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.droom-cover-fallback {
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(ellipse at center, #78350f 0%, #451a03 55%, #1c0a00 100%);
+}
+
+.droom-deck-controls {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.droom-deck-subbtns {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+/* 按鈕樣式 */
+.droom-btn {
+  height: 34px;
+  padding: 0 0.85rem;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(30, 41, 59, 0.82);
+  color: #f1f5f9;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.droom-btn:hover:not(:disabled) {
+  border-color: #38bdf8;
+  background: rgba(14, 165, 233, 0.22);
+  color: #ffffff;
+}
+
+.droom-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.droom-btn-sm {
+  height: 26px;
+  padding: 0 0.58rem;
+  font-size: 0.72rem;
+  border-radius: 6px;
+}
+
+.droom-btn-primary {
+  border-color: #38bdf8;
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
+}
+
+.droom-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.12);
+  border-color: #7dd3fc;
+}
+
+.droom-btn-gold {
+  border-color: #fbbf24;
+  background: linear-gradient(135deg, #d97706, #b45309);
+  color: #ffffff;
+}
+
+.droom-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.12);
+  border-color: #fde68a;
+}
+
+.droom-btn-danger {
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(190, 18, 60, 0.25);
+  color: #fecdd3;
+}
+
+.droom-btn-danger:hover:not(:disabled) {
+  background: rgba(225, 29, 72, 0.45);
+  border-color: #fb7185;
+  color: #ffffff;
+}
+
+/* 建立房間 vs 加入房間雙欄入口 */
+.droom-entry-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+}
+
+.droom-entry-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.05rem;
+  border-radius: 11px;
+  background: rgba(12, 20, 38, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.droom-entry-box.is-host-box {
+  border-color: rgba(251, 191, 36, 0.36);
+  background: linear-gradient(155deg, rgba(120, 53, 15, 0.18) 0%, rgba(12, 20, 38, 0.92) 65%);
+}
+
+.droom-entry-box h4 {
+  margin: 0 0 0.25rem;
+  font-size: 0.96rem;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.droom-entry-box p {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #94a3b8;
+}
+
+.droom-join-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.droom-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-family: Consolas, monospace;
+  font-size: 0.98rem;
+  text-align: center;
+}
+
+/* 已進入房間大廳：房號列、對戰席位舞台、成員指派清單 */
+.droom-room-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  background: rgba(14, 165, 233, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+}
+
+.droom-code-display {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.droom-code-tag {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: #bae6fd;
+}
+
+.droom-code-num {
+  padding: 2px 10px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.9);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde047;
+  font-family: Consolas, monospace;
+  font-size: 1.05rem;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+.droom-room-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+/* 對戰席位舞台 (選手 1 VS 選手 2) */
+.droom-stage-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 45%, rgba(14, 48, 86, 0.36), rgba(9, 15, 30, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.droom-stage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #cbd5e1;
+}
+
+.droom-vs-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.droom-seat-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(148, 163, 184, 0.25);
+  min-width: 0;
+}
+
+.droom-seat-card.seat-a {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16) 0%, rgba(15, 23, 42, 0.92) 70%);
+}
+
+.droom-seat-card.seat-b {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.16) 0%, rgba(15, 23, 42, 0.92) 70%);
+}
+
+.droom-seat-card.is-empty-seat {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.droom-seat-cover {
+  width: 44px;
+  height: 64px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: #091020;
+  flex-shrink: 0;
+}
+
+.droom-seat-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.droom-seat-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.droom-seat-role {
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #7dd3fc;
+}
+
+.droom-seat-card.seat-b .droom-seat-role {
+  color: #fda4af;
+}
+
+.droom-seat-name {
+  font-size: 0.94rem;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.droom-seat-deck {
+  font-size: 0.75rem;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.droom-vs-center {
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #fde047;
+  text-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+}
+
+.droom-spectator-strip {
+  font-size: 0.75rem;
+  color: #94a3b8;
+  padding-top: 0.35rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.droom-spectator-strip strong {
+  color: #a7f3d0;
+}
+
+/* 成員列表與房主對戰/觀戰指派區 */
+.droom-Lists-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 0.85rem;
+}
+
+.droom-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: 11px;
+  background: rgba(11, 18, 34, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  min-height: 190px;
+}
+
+.droom-panel-title {
+  font-size: 0.8rem;
+  font-weight: 900;
+  color: #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.droom-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  max-height: 250px;
+  overflow-y: auto;
+}
+
+.droom-member-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.48rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.droom-member-row.is-duelist-a {
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.droom-member-row.is-duelist-b {
+  border-color: rgba(244, 63, 94, 0.5);
+}
+
+.droom-member-cover {
+  width: 30px;
+  height: 44px;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  background: #091020;
+  flex-shrink: 0;
+}
+
+.droom-member-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.droom-member-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.droom-member-top {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.droom-member-name {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.droom-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.64rem;
+  font-weight: 800;
+}
+
+.droom-pill.p-host {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.droom-pill.p-me {
+  background: rgba(148, 163, 184, 0.2);
+  color: #e2e8f0;
+}
+
+.droom-pill.p-a {
+  background: rgba(14, 165, 233, 0.22);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.droom-pill.p-b {
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(251, 113, 133, 0.55);
+  color: #fecdd3;
+}
+
+.droom-pill.p-spec {
+  background: rgba(16, 185, 129, 0.18);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+}
+
+.droom-member-sub {
+  font-size: 0.72rem;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.droom-member-acts {
+  display: flex;
+  align-items: center;
+  gap: 0.32rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* 房間動態與聊天室 */
+.droom-chat-log {
+  flex: 1;
+  min-height: 120px;
+  max-height: 195px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  font-size: 0.75rem;
+}
+
+.droom-chat-msg {
+  padding: 0.28rem 0.45rem;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.droom-chat-msg.is-sys {
+  color: #93c5fd;
+  border-left: 2px solid #38bdf8;
+}
+
+.droom-chat-who {
+  font-weight: 800;
+  color: #fde68a;
+  margin-right: 4px;
+}
+
+.droom-chat-form {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.droom-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1.15rem;
+  background: rgba(15, 23, 42, 0.94);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  flex-shrink: 0;
+}
+
+.droom-foot-hint {
+  font-size: 0.76rem;
+  color: #94a3b8;
+}
+
+/* 背景保持連線浮動膠囊（編輯牌組／換備牌時可隨時一鍵回房間） */
+.droom-floating-pill {
+  position: fixed;
+  bottom: 18px;
+  left: 18px;
+  z-index: 2950;
+  display: none;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.48rem 0.85rem;
+  border-radius: 999px;
+  background: rgba(10, 18, 34, 0.95);
+  border: 1.5px solid #fbbf24;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.82), 0 0 14px rgba(251, 191, 36, 0.35);
+  color: #fef3c7;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.droom-floating-pill.active {
+  display: inline-flex;
+}
+
+.droom-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px #34d399;
+}
+
+@media (max-width: 780px) {
+  .droom-profile-card,
+  .droom-entry-grid,
+  .droom-Lists-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .droom-vs-grid {
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
+  }
+
+  .droom-vs-center {
+    font-size: 1.05rem;
+  }
+}

@@ -1186,66 +1186,372 @@
     return highlightKeywords(text, lang);
   }
 
-  function renderStructuredEffect(descText, lang, isNormalMonster = false) {
+  // ================= 全卡池精準一回合一次 (OPT) 條款結構解析器 =================
+  // 精準區分：卡名1回合1次 (HOPT)、卡名擇一 (Shared HOPT)、決鬥中1次 (DOPT)、單卡1回合1次 (SOPT)、
+  //           選項各卡名1次、同一連鎖1次、無1回合1次限制、以及永續／規則效果（不限於升月，適用全卡池 14,400+ 張卡）
+  function buildOptLabelMeta(optKind, lang = 'zh_tw', extraArg = '') {
+    const isTw = lang === 'zh_tw';
+    switch (optKind) {
+      case 'hopt':
+        return { kind: 'hopt', css: 'is-hopt', label: isTw ? '卡名1回合1次' : '卡名1回合1次', short: isTw ? '卡名1次' : '卡名1次' };
+      case 'hopt_card_act':
+        return { kind: 'hopt', css: 'is-hopt', label: isTw ? '卡名1回合1張' : '卡名1回合1张', short: isTw ? '卡名1張' : '卡名1张' };
+      case 'hopt_multi':
+        return { kind: 'hopt_multi', css: 'is-hopt', label: isTw ? `卡名1回合最多${extraArg || 2}次` : `卡名1回合最多${extraArg || 2}次`, short: isTw ? `卡名${extraArg || 2}次` : `卡名${extraArg || 2}次` };
+      case 'hopt_shared':
+        return {
+          kind: 'hopt_shared',
+          css: 'is-shared',
+          label: isTw ? `卡名擇一${extraArg ? ` (${extraArg})` : ''}` : `卡名择一${extraArg ? ` (${extraArg})` : ''}`,
+          short: isTw ? '卡名擇一' : '卡名择一'
+        };
+      case 'bullet_hopt':
+        return { kind: 'bullet_hopt', css: 'is-hopt', label: isTw ? '選項各卡名1次' : '选项各卡名1次', short: isTw ? '選項各卡名1次' : '选项各卡名1次' };
+      case 'dopt':
+        return { kind: 'dopt', css: 'is-dopt', label: isTw ? '決鬥中1次' : '决斗中1次', short: isTw ? '決鬥1次' : '决斗1次' };
+      case 'sopt':
+        return { kind: 'sopt', css: 'is-sopt', label: isTw ? '單卡1回合1次' : '单卡1回合1次', short: isTw ? '單卡1次' : '单卡1次' };
+      case 'faceup_once':
+        return { kind: 'faceup_once', css: 'is-sopt', label: isTw ? '表側存在1次' : '表侧存在1次', short: isTw ? '表側1次' : '表侧1次' };
+      case 'chain_once':
+        return { kind: 'chain_once', css: 'is-sopt', label: isTw ? '同一連鎖1次' : '同一连锁1次', short: isTw ? '同連鎖1次' : '同连锁1次' };
+      case 'none_diff_name':
+        return { kind: 'none', css: 'is-none', label: isTw ? '無1回合1次 (禁選同名)' : '无1回合1次 (禁选同名)', short: isTw ? '無1回合1次' : '无1回合1次' };
+      case 'passive':
+        return { kind: 'passive', css: 'is-passive', label: isTw ? '永續 / 規則' : '永续 / 规则', short: isTw ? '永續/規則' : '永续/规则' };
+      case 'none':
+      default:
+        return { kind: 'none', css: 'is-none', label: isTw ? '無1回合1次' : '无1回合1次', short: isTw ? '無限制' : '无限制' };
+    }
+  }
+
+  function detectInlineOptSpec(cnBody) {
+    if (!cnBody) return null;
+    if (/(?:这个卡名|此卡名|「[^」]+」)的这个效果(?:在)?决斗中只能(?:使用|发动|适用)[1１一]次/.test(cnBody)) {
+      return { kind: 'dopt', extra: '' };
+    }
+    if (/(?:这个卡名|此卡名|「[^」]+」)的这个效果(?:在)?[1１一]回合只能(?:使用|发动|适用)[1１一]次/.test(cnBody)) {
+      return { kind: 'hopt', extra: '' };
+    }
+    if (/(?:这个卡名|此卡名|「[^」]+」)[^）)]*以下效果[1１一]回合各能(?:选择|使用|发动|适用)[1１一]次/.test(cnBody)) {
+      return { kind: 'bullet_hopt', extra: '' };
+    }
+    if (/这个回合[，,]?(?:不能为)?(?:这个卡名的)?这个效果[^）)]*(?:不能选同名卡|宣言相同)/.test(cnBody)) {
+      return { kind: 'none_diff_name', extra: '' };
+    }
+    if (/只在这张卡在场上表侧表示存在能(?:使用|发动|适用)[1１一]次|只要这张卡在场上表侧表示存在只能有[1１一]次/.test(cnBody)) {
+      return { kind: 'faceup_once', extra: '' };
+    }
+    if (/同一连锁上(?:最多|只能(?:发动|使用))[1１一]次/.test(cnBody)) {
+      return { kind: 'chain_once', extra: '' };
+    }
+    const cleanSopt = cnBody
+      .replace(/（[^）]*以下效果[1１一]回合各能[^）]*）/g, '')
+      .replace(/（这个回合[，,]?[^）]*）/g, '')
+      .replace(/[1１一]回合(?:各)?(?:只)?有[1１一]次不会被(?:战斗|效果|战斗[·・]效果)破坏/g, '')
+      .replace(/通常召唤外加上只有[1１一]次/g, '')
+      .replace(/进行第[1１一]次/g, '')
+      .replace(/受到的战斗伤害只有[1１一]次/g, '')
+      .replace(/[1１一]回合魔法[·・]陷阱卡只能发动[1１一]次|[1１一]回合只能有[1１一]次把魔法[·・]陷阱卡发动/g, '');
+    if (/(?:[1１一]回合[1１一]次|(?:自己[·・]对方|对方|自己)的?回合(?:的?(?:主要|准备|结束|战斗)阶段)?(?:才能发动|可以发动|发动)?[1１一]次|(?:主要|准备|结束|战斗)阶段[1１一]次|[1１一]回合(?:只能|只有|可以)(?:使用|发动|改变|适用)[1１一]次)/.test(cleanSopt)) {
+      return { kind: 'sopt', extra: '' };
+    }
+    return null;
+  }
+
+  function analyzeCardSectionOpt(cardObj, section = 'monster', lang = state.currentLang, overrideCnText = '', overrideDispText = '') {
+    const type = cardObj && cardObj.data ? Number(cardObj.data.type || 0) : 0;
+    const isNormalMonster = (type & TYPE_MONSTER) !== 0 && (type & TYPE_NORMAL) !== 0 && section === 'monster';
+    const isSpellOrTrap = section === 'monster' && (type & (TYPE_SPELL | TYPE_TRAP)) !== 0;
+    const isExtraOrRitual = section === 'monster' && (type & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK | TYPE_RITUAL)) !== 0;
+    const staysOnFieldST = (type & (TYPE_CONTINUOUS | TYPE_EQUIP | TYPE_FIELD | TYPE_PENDULUM)) !== 0;
+
+    const dispRaw = (overrideDispText || (cardObj
+      ? (section === 'pendulum'
+        ? (lang === 'zh_tw' ? cardObj.zh_tw.pdesc : cardObj.zh_cn.pdesc)
+        : (lang === 'zh_tw' ? cardObj.zh_tw.desc : cardObj.zh_cn.desc))
+      : '') || '').trim();
+    const cnRaw = (overrideCnText || (cardObj
+      ? (section === 'pendulum' ? cardObj.zh_cn.pdesc : cardObj.zh_cn.desc)
+      : toSimplified(dispRaw)) || '').trim();
+
+    if (!dispRaw || isNormalMonster) {
+      return { isNormalMonster, summonReq: '', optBanners: [], headerNotes: [], clauses: [] };
+    }
+
+    const cnLines = cnRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const dispLines = dispRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+    const cardActDopt = isSpellOrTrap && /(?:这个卡名|此卡名)的卡(?:在)?决斗中只能发动[1１一]张|「[^」]+」(?:在)?决斗中只能发动[1１一]张/.test(cnRaw);
+    const cardActMultiM = isSpellOrTrap ? cnRaw.match(/(?:这个卡名|此卡名)的卡在[1１一]回合可以发动最多([2２3３])张/) : null;
+    const cardActHopt = isSpellOrTrap && !cardActDopt && !cardActMultiM && /(?:这个卡名|此卡名)的卡在[1１一]回合只能发动[1１一]张|「[^」]+」在[1１一]回合只能发动[1１一]张/.test(cnRaw);
+
+    const clauseSpecBySym = new Map(); // sym -> { kind, extra }
+    let doptAll = false;
+    let hoptAll = false;
+    let sharedAll = false;
+
+    // 僅解析非 ①②③ 開頭的前置卡名自肅句，並以逗號切分子句避免「①同一連鎖1次，②卡名1回合1次」互相汙染！
+    cnRaw.split(/[\r\n。]+/).map(s => s.trim()).filter(Boolean).forEach(sent => {
+      if (/^([①-⑩]|\(\d+\)|●|•)/.test(sent)) return;
+      if (!/(?:这个卡名|此卡名|「[^」]+」|自己对「[^」]+」)/.test(sent)) return;
+      const segs = sent.split(/[，,；;]/).map(x => x.trim()).filter(Boolean);
+      for (const seg of segs) {
+        const mShared = seg.match(/([①-⑩]+)?(?:的)?(?:怪兽|灵摆)?效果[1１一]回合只能有[1１一]次使用其中任意[1１一]个/);
+        if (mShared) {
+          if (mShared[1]) {
+            const grpTxt = Array.from(mShared[1]).join('/');
+            for (const ch of mShared[1]) clauseSpecBySym.set(ch, { kind: 'hopt_shared', extra: grpTxt });
+          } else {
+            sharedAll = true;
+          }
+          continue;
+        }
+        const mChain = seg.match(/([①-⑩]+)(?:的)?(?:怪兽|灵摆)?效果在同一连锁上(?:只能|最多)(?:发动|使用)[1１一]次/);
+        if (mChain) {
+          for (const ch of mChain[1]) {
+            if (!clauseSpecBySym.has(ch)) clauseSpecBySym.set(ch, { kind: 'chain_once', extra: '' });
+          }
+          continue;
+        }
+        const mDopt = seg.match(/([①-⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^①-⑩]*?决斗中(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/);
+        if (mDopt && !/发动的决斗/.test(seg)) {
+          for (const ch of mDopt[1]) clauseSpecBySym.set(ch, { kind: 'dopt', extra: '' });
+          continue;
+        }
+        const mMulti = seg.match(/([①-⑩]+)(?:的(?:怪兽|灵摆)?效果)[1１一]回合可以使用最多([2２3３])次/);
+        if (mMulti) {
+          const n = mMulti[2].replace('２', '2').replace('３', '3');
+          for (const ch of mMulti[1]) clauseSpecBySym.set(ch, { kind: 'hopt_multi', extra: n });
+          continue;
+        }
+        const mHopt = seg.match(/([①-⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^①-⑩]*?[1１一]回合(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/);
+        if (mHopt && !/发动的回合|发动的决斗/.test(seg)) {
+          for (const ch of mHopt[1]) clauseSpecBySym.set(ch, { kind: 'hopt', extra: '' });
+          continue;
+        }
+        if (/(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果(?:在)?决斗中(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(seg) && !/发动的决斗/.test(seg)) {
+          doptAll = true;
+        } else if (/(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果[1１一]回合(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(seg) && !/发动的回合|发动的决斗/.test(seg)) {
+          hoptAll = true;
+        }
+      }
+    });
+
+    let summonReq = '';
+    const optBanners = [];
+    const headerNotes = [];
+    const clauses = [];
+
+    const headerBannerRe = /(?:这个卡名|此卡名|「[^」]+」|自己对「[^」]+」)[^。]*(?:[1１一]回合[^。]*(?:使用|发动|發動|特殊召唤|特殊召喚|适用|適用|[1１一2２3３]次|[1１一2２]张)|决斗中[^。]*(?:使用|发动|适用|[1１一]次|[1１一]张))/;
+    const preRuleNoteRe = /^(?:这张卡|此卡)(?:不能通常召唤|的效果发动的(?:回合|决斗)|不能作为|在规则上)|^规则上[，,]|^这个卡名在规则上/;
+
+    for (let i = 0; i < cnLines.length; i++) {
+      const cnLine = cnLines[i];
+      const dispLine = dispLines[i] || (lang === 'zh_tw' ? toTraditional(cnLine) : cnLine);
+
+      // 額外／儀式怪獸首行召喚素材條件
+      if (i === 0 && isExtraOrRitual && !/^([①-⑩]|\(\d+\)|\d+\.|●|•)/.test(cnLine) && !/^(?:这个卡名|此卡名|这张卡|此卡|自己对|规则上)/.test(cnLine)) {
+        summonReq = dispLine;
+        continue;
+      }
+
+      // 子項目 ●
+      if (cnLine.startsWith('●') || cnLine.startsWith('•')) {
+        const bCn = cnLine.replace(/^[●•]\s*/, '').trim();
+        const bDisp = dispLine.replace(/^[●•]\s*/, '').trim();
+        if (clauses.length === 0) {
+          clauses.push({
+            symbol: '①',
+            isNumbered: false,
+            cnBody: '',
+            dispBody: '',
+            bullets: []
+          });
+        }
+        clauses[clauses.length - 1].bullets.push({ cnBody: bCn, dispBody: bDisp });
+        continue;
+      }
+
+      // 編號條款 ①②③...
+      const numMatchCn = cnLine.match(/^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\)|\d+\.)\s*[：:]?\s*([\s\S]*)$/);
+      const numMatchDisp = dispLine.match(/^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\)|\d+\.)\s*[：:]?\s*([\s\S]*)$/);
+      if (numMatchCn) {
+        const symbol = numMatchCn[1].replace(/[().]/g, '');
+        const bodyCn = numMatchCn[2].trim();
+        let bodyDisp = numMatchDisp ? numMatchDisp[2].trim() : dispLine;
+        // 若同一行內嵌了「●...」子選項（少數未換行卡片），自動拆出 bullets
+        const inlinePartsCn = bodyCn.split(/\s*(?=[●•])/);
+        const inlinePartsDisp = bodyDisp.split(/\s*(?=[●•])/);
+        const mainCn = inlinePartsCn[0].trim();
+        const mainDisp = (inlinePartsDisp[0] || mainCn).trim();
+        const inlineBullets = [];
+        for (let b = 1; b < inlinePartsCn.length; b++) {
+          inlineBullets.push({
+            cnBody: inlinePartsCn[b].replace(/^[●•]\s*/, '').trim(),
+            dispBody: (inlinePartsDisp[b] || inlinePartsCn[b]).replace(/^[●•]\s*/, '').trim()
+          });
+        }
+        clauses.push({
+          symbol,
+          isNumbered: true,
+          cnBody: mainCn,
+          dispBody: mainDisp,
+          bullets: inlineBullets
+        });
+        continue;
+      }
+
+      // 進入編號條款前的卡名一回合一次自肅橫幅或召喚限制前置說明
+      if (clauses.length === 0 && headerBannerRe.test(cnLine)) {
+        optBanners.push(dispLine);
+        continue;
+      }
+      if (clauses.length === 0 && preRuleNoteRe.test(cnLine) && cnLines.length > i + 1) {
+        headerNotes.push(dispLine);
+        continue;
+      }
+
+      // 舊版無 ①② 編號的卡片效果段落
+      clauses.push({
+        symbol: '',
+        isNumbered: false,
+        cnBody: cnLine,
+        dispBody: dispLine,
+        bullets: []
+      });
+    }
+
+    const allSyms = clauses.map(c => c.symbol).filter(Boolean);
+    clauses.forEach((cl, cIdx) => {
+      const mentionsGyOrBanSelf = /(?:墓地|除外)[^。]*这张卡|这张卡[^。]*(?:在墓地|从墓地|送去墓地|被除外|除外的场合)/.test(cl.cnBody);
+      const isCardActClause = isSpellOrTrap && ((!staysOnFieldST && cIdx === 0 && !mentionsGyOrBanSelf) || /作为这张卡发动时的效果处理/.test(cl.cnBody));
+
+      let spec = cl.symbol ? clauseSpecBySym.get(cl.symbol) : null;
+      if (!spec) {
+        const inlineSpec = detectInlineOptSpec(cl.cnBody);
+        if (inlineSpec && inlineSpec.kind === 'bullet_hopt') {
+          spec = inlineSpec;
+        } else if (doptAll || (isCardActClause && cardActDopt)) {
+          spec = { kind: 'dopt', extra: '' };
+        } else if (sharedAll) {
+          spec = { kind: 'hopt_shared', extra: allSyms.join('/') };
+        } else if (isCardActClause && cardActMultiM) {
+          spec = { kind: 'hopt_multi', extra: cardActMultiM[1].replace('２', '2').replace('３', '3') };
+        } else if (hoptAll || (isCardActClause && cardActHopt)) {
+          spec = { kind: isCardActClause && cardActHopt && !hoptAll ? 'hopt_card_act' : 'hopt', extra: '' };
+        } else if (inlineSpec) {
+          spec = inlineSpec;
+        } else {
+          const hasActWord = isCardActClause ||
+            /(?:才能|可以|时|场合|阶段|宣言)[^。]*发动|作为这张卡发动时的效果处理|从以下(?:效果)?选择[1１一2２兩两]个发动/.test(cl.cnBody) ||
+            cl.bullets.some(b => /(?:才能|可以|时|场合|阶段|宣言)[^。]*发动/.test(b.cnBody));
+          spec = { kind: hasActWord ? 'none' : 'passive', extra: '' };
+        }
+      }
+
+      const meta = buildOptLabelMeta(spec.kind, lang, spec.extra);
+      cl.optKind = meta.kind;
+      cl.optCss = meta.css;
+      cl.optLabel = meta.label;
+      cl.optShort = meta.short;
+      cl.sharedSymbols = spec.kind === 'hopt_shared' ? spec.extra : '';
+
+      // 解析每個 ● 子選項的獨立 OPT 標籤（如斯奎茲「這個卡名的以下效果1回合各能選擇1次」或一擲乾坤 ●3「自己·對方回合1次」）
+      const parentBulletHopt = spec.kind === 'bullet_hopt';
+      cl.bullets.forEach(b => {
+        let bSpec = parentBulletHopt ? { kind: 'hopt', extra: '' } : detectInlineOptSpec(b.cnBody);
+        if (bSpec) {
+          const bMeta = buildOptLabelMeta(bSpec.kind, lang, bSpec.extra);
+          b.optKind = bMeta.kind;
+          b.optCss = bMeta.css;
+          b.optLabel = bMeta.label;
+          b.optShort = bMeta.short;
+        } else {
+          b.optKind = null;
+          b.optCss = '';
+          b.optLabel = '';
+          b.optShort = '';
+        }
+      });
+    });
+
+    return {
+      isNormalMonster: false,
+      summonReq,
+      optBanners,
+      headerNotes,
+      clauses
+    };
+  }
+
+  function renderStructuredEffect(descText, lang, isNormalMonster = false, cardObj = null, section = 'monster') {
     if (!descText) return `<div class="lore-text">${lang === 'zh_tw' ? '無效果或記述' : '无效果或记述'}</div>`;
     if (isNormalMonster) {
       return `<div class="lore-text">${escapeHtml(descText)}</div>`;
     }
 
-    let rawLines = descText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const parsed = analyzeCardSectionOpt(cardObj, section, lang, '', descText);
     let bannerHtml = '';
-    let clausesHtml = [];
-    let currentBulletGroup = [];
 
-    const turnRegex = /(?:这个卡名|此卡名)的(?:[①②③④⑤⑥\d、]*效果)?\s*[1１一]回合只能(?:使用|发动|發動)\s*[1１一]次[。！!]?/i;
+    for (const bLine of parsed.optBanners) {
+      bannerHtml += `
+        <div class="turn-limit-banner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+          </svg>
+          <span>${escapeHtml(bLine)}</span>
+        </div>
+      `;
+    }
 
-    for (let line of rawLines) {
-      // 1. 一回合一次限制檢查
-      if (turnRegex.test(line)) {
-        bannerHtml += `
-          <div class="turn-limit-banner">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 16 14"></polyline>
-            </svg>
-            <span>${escapeHtml(line)}</span>
+    const clausesHtml = [];
+    if (parsed.summonReq) {
+      clausesHtml.push(`
+        <div class="effect-clause-row">
+          <div class="clause-text" style="font-weight:700;color:#cbd5e1;">${highlightKeywords(parsed.summonReq, lang)}</div>
+        </div>
+      `);
+    }
+    for (const hNote of parsed.headerNotes) {
+      clausesHtml.push(`
+        <div class="effect-clause-row">
+          <div class="clause-text">${highlightKeywords(hNote, lang)}</div>
+        </div>
+      `);
+    }
+
+    for (const cl of parsed.clauses) {
+      const optBadgeHtml = cl.optLabel
+        ? `<span class="clause-opt-tag ${cl.optCss}">${escapeHtml(cl.optLabel)}</span>`
+        : '';
+      if (cl.isNumbered && cl.symbol) {
+        clausesHtml.push(`
+          <div class="effect-clause-row">
+            <div class="clause-badge">${escapeHtml(cl.symbol)}</div>
+            <div class="clause-text">${optBadgeHtml}${cl.dispBody ? formatPSCT(cl.dispBody, lang) : ''}</div>
           </div>
-        `;
-        continue;
+        `);
+      } else if (cl.dispBody) {
+        clausesHtml.push(`
+          <div class="effect-clause-row">
+            <div class="clause-text">${optBadgeHtml}${formatPSCT(cl.dispBody, lang)}</div>
+          </div>
+        `);
       }
 
-      // 2. 子項目條列 (●)
-      if (line.startsWith('●') || line.startsWith('•')) {
-        const bulletText = line.substring(1).trim();
+      for (const b of cl.bullets) {
+        const bOptHtml = b.optLabel
+          ? `<span class="clause-opt-tag ${b.optCss}">${escapeHtml(b.optLabel)}</span>`
+          : '';
         clausesHtml.push(`
           <div class="effect-bullet-row">
             <span class="bullet-dot">●</span>
-            <div class="bullet-text">${highlightKeywords(bulletText, lang)}</div>
+            <div class="bullet-text">${bOptHtml}${highlightKeywords(b.dispBody, lang)}</div>
           </div>
         `);
-        continue;
       }
-
-      // 3. 序號條列 (①②③... 或 (1)(2)(3)...)
-      const numMatch = line.match(/^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\)|\d+\.)\s*(.*)/);
-      if (numMatch) {
-        const numSymbol = numMatch[1].replace(/[()]/g, '');
-        const content = numMatch[2];
-        clausesHtml.push(`
-          <div class="effect-clause-row">
-            <div class="clause-badge">${numSymbol}</div>
-            <div class="clause-text">${formatPSCT(content, lang)}</div>
-          </div>
-        `);
-        continue;
-      }
-
-      // 4. 一般說明或前置文
-      clausesHtml.push(`
-        <div class="effect-clause-row">
-          <div class="clause-text">${highlightKeywords(line, lang)}</div>
-        </div>
-      `);
     }
 
     return `
@@ -2517,10 +2823,10 @@
     const searchTokens = getSearchTokens(state.activeFilters.search);
     const highlightedName = highlightSearchTermsInHtml(escapeHtml(name), searchTokens);
 
-    const rawPdesc = renderStructuredEffect(pdesc, lang, false);
+    const rawPdesc = renderStructuredEffect(pdesc, lang, false, card, 'pendulum');
     const highlightedPdesc = highlightSearchTermsInHtml(rawPdesc, searchTokens);
 
-    const rawDesc = renderStructuredEffect(desc, lang, isNormal);
+    const rawDesc = renderStructuredEffect(desc, lang, isNormal, card, 'monster');
     const highlightedDesc = highlightSearchTermsInHtml(rawDesc, searchTokens);
 
     // 取得卡片所屬字段 / 系列標籤
@@ -2926,10 +3232,10 @@
         </div>
         <div class="cover-picker-grid">
           ${uniqueCards.map(u => {
-            const nm = u.card ? (isTw ? u.card.zh_tw.name : u.card.zh_cn.name) : String(u.id);
-            const isSel = u.id === activeCover;
-            const imgUrl = getCardImageUrls(u.id)[0];
-            return `
+        const nm = u.card ? (isTw ? u.card.zh_tw.name : u.card.zh_cn.name) : String(u.id);
+        const isSel = u.id === activeCover;
+        const imgUrl = getCardImageUrls(u.id)[0];
+        return `
               <button type="button" class="cover-picker-tile ${isSel ? 'is-active-cover' : ''}" data-pick-cover="${u.id}">
                 <div class="cover-picker-art">
                   <img src="${imgUrl}" alt="${escapeHtml(nm)}" onerror="window.handleImageError(this, ${u.id})">
@@ -2939,7 +3245,7 @@
                 <span class="cover-picker-cname">${escapeHtml(nm)}</span>
               </button>
             `;
-          }).join('')}
+      }).join('')}
         </div>
       `;
     }
@@ -3776,8 +4082,8 @@
     const archetypes = getCardArchetypes(card);
 
     // 格式化效果文
-    const formattedDesc = renderStructuredEffect(desc, lang, isNormal);
-    const formattedPdesc = renderStructuredEffect(pdesc, lang, false);
+    const formattedDesc = renderStructuredEffect(desc, lang, isNormal, card, 'monster');
+    const formattedPdesc = renderStructuredEffect(pdesc, lang, false, card, 'pendulum');
 
     // 計算在當前牌組投入張數
     const isExtra = card.data.isExtra;
@@ -6555,6 +6861,7 @@
       getCardFrameClass,
       getAttributeBadge,
       getRaceName,
+      analyzeCardSectionOpt,
       TYPES: {
         TYPE_MONSTER,
         TYPE_SPELL,

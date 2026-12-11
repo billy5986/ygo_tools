@@ -557,45 +557,128 @@
     return null;
   }
 
+  function analyzeSectionClausesFallback(meta, section = 'monster', lang = 'zh_tw') {
+    const app = getApp();
+    if (app && typeof app.analyzeCardSectionOpt === 'function') {
+      return app.analyzeCardSectionOpt(meta, section, lang);
+    }
+    const raw = meta ? (section === 'pendulum' ? meta[lang].pdesc : meta[lang].desc) : '';
+    const clauses = [];
+    for (const line of String(raw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean)) {
+      const cm = line.match(/^([①②③④⑤⑥⑦⑧⑨⑩])\s*[：:]?\s*(.*)$/);
+      if (cm) {
+        clauses.push({
+          symbol: cm[1],
+          isNumbered: true,
+          cnBody: line,
+          dispBody: cm[2] || line,
+          optKind: 'none',
+          optCss: 'is-none',
+          optLabel: lang === 'zh_tw' ? '無1回合1次' : '无1回合1次',
+          optShort: lang === 'zh_tw' ? '無限制' : '无限制',
+          bullets: []
+        });
+      }
+    }
+    return { isNormalMonster: false, summonReq: '', optBanners: [], headerNotes: [], clauses };
+  }
+
+  function scoreLuaBlockAgainstClause(effectBlock, cnClauseBody, optKind, isPhaseEnd) {
+    let score = 0;
+    const isHopt = /SetCountLimit\s*\([^)]*id/.test(effectBlock);
+    const isSopt = !isHopt && /SetCountLimit\s*\(/.test(effectBlock);
+    if (isHopt && (optKind === 'hopt' || optKind === 'dopt' || optKind === 'hopt_shared' || optKind === 'hopt_card_act' || optKind === 'hopt_multi')) score += 6;
+    if (isSopt && (optKind === 'sopt' || optKind === 'faceup_once')) score += 5;
+    if (!isHopt && !isSopt && (optKind === 'none' || optKind === 'bullet_hopt' || optKind === 'chain_once')) score += 4;
+    if (isHopt && optKind === 'none') score -= 4;
+
+    if (/EVENT_DRAW/.test(effectBlock) && /抽到/.test(cnClauseBody)) score += 10;
+    if (/EVENT_(?:SP)?SUMMON_SUCCESS/.test(effectBlock) && /(?:召唤|特殊召唤)的场合/.test(cnClauseBody)) score += 9;
+    if (/PHASE_END/.test(effectBlock) && /结束阶段/.test(cnClauseBody)) score += 10;
+    if (/PHASE_END/.test(effectBlock) && !/结束阶段/.test(cnClauseBody)) score -= 6;
+    if (/EFFECT_TYPE_QUICK_[OF]/.test(effectBlock) && /(?:自己[·・]对方|对方).*回合|作为连锁|效果发动时/.test(cnClauseBody)) score += 5;
+    if (/EFFECT_TYPE_IGNITION/.test(effectBlock) && !/结束阶段|抽到时/.test(cnClauseBody)) score += 3;
+    if (/LOCATION_GRAVE/.test(effectBlock) && /墓地/.test(cnClauseBody)) score += 6;
+    if (/LOCATION_HAND/.test(effectBlock) && /手卡/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_DRAW/.test(effectBlock) && /抽\d+张/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_SPECIAL_SUMMON/.test(effectBlock) && /特殊召唤|超量召唤|同调召唤|融合召唤|连接召唤/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_TODECK/.test(effectBlock) && /回到.*卡组|卡组最(?:上|下)面/.test(cnClauseBody)) score += 5;
+    if (/CATEGORY_TOHAND|CATEGORY_SEARCH/.test(effectBlock) && /加入手卡/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_DESTROY/.test(effectBlock) && /破坏/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_REMOVE/.test(effectBlock) && /除外/.test(cnClauseBody)) score += 4;
+    if (/CATEGORY_NEGATE|CATEGORY_DISABLE/.test(effectBlock) && /无效/.test(cnClauseBody)) score += 4;
+    if (/SelectEffect\s*\(/.test(effectBlock) && /以下(?:效果)?选择/.test(cnClauseBody)) score += 8;
+    if (isPhaseEnd && /结束阶段/.test(cnClauseBody)) score += 4;
+    return score;
+  }
+
   function buildCardStringIdMap(code, luaText) {
     const res = new Map();
     const meta = getCardMeta(code);
 
-    // 擷取中文卡片說明中的 ①②③ 條款與 ● 子選項
-    const clausesTw = [];
+    const parsedTw = meta ? analyzeSectionClausesFallback(meta, 'monster', 'zh_tw') : { clauses: [] };
+    const parsedCn = meta ? analyzeSectionClausesFallback(meta, 'monster', 'zh_cn') : { clauses: [] };
+    const parsedPendTw = meta && meta.zh_tw && meta.zh_tw.pdesc ? analyzeSectionClausesFallback(meta, 'pendulum', 'zh_tw') : { clauses: [] };
+    const parsedPendCn = meta && meta.zh_cn && meta.zh_cn.pdesc ? analyzeSectionClausesFallback(meta, 'pendulum', 'zh_cn') : { clauses: [] };
+
     const clausesCn = [];
+    const clausesTw = [];
     const bulletsTw = [];
     const bulletsCn = [];
+    const pushSectionClauses = (pTw, pCn, isPend = false) => {
+      (pCn.clauses || []).forEach((clCn, idx) => {
+        const clTw = (pTw.clauses && pTw.clauses[idx]) || clCn;
+        const sym = clCn.symbol || '';
+        const prefix = sym ? `${sym}：` : '';
+        const fullCn = `${prefix}${clCn.dispBody || clCn.cnBody || ''}`;
+        const fullTw = `${prefix}${clTw.dispBody || fullCn}`;
+        clausesCn.push({
+          sym,
+          full: fullCn,
+          short: fullCn.length > 44 ? `${fullCn.slice(0, 44)}…` : fullCn,
+          cnBody: clCn.cnBody || '',
+          optKind: clCn.optKind || 'none',
+          optCss: clCn.optCss || 'is-none',
+          optLabel: clCn.optLabel || '无1回合1次',
+          optShort: clCn.optShort || '无限制',
+          isPend
+        });
+        clausesTw.push({
+          sym,
+          full: fullTw,
+          short: fullTw.length > 44 ? `${fullTw.slice(0, 44)}…` : fullTw,
+          optKind: clTw.optKind || 'none',
+          optCss: clTw.optCss || 'is-none',
+          optLabel: clTw.optLabel || '無1回合1次',
+          optShort: clTw.optShort || '無限制',
+          isPend
+        });
+        (clCn.bullets || []).forEach((bCn, bIdx) => {
+          const bTw = (clTw.bullets && clTw.bullets[bIdx]) || bCn;
+          bulletsCn.push({
+            text: bCn.dispBody || bCn.cnBody || '',
+            optKind: bCn.optKind,
+            optCss: bCn.optCss || '',
+            optLabel: bCn.optLabel || ''
+          });
+          bulletsTw.push({
+            text: bTw.dispBody || bCn.dispBody || '',
+            optKind: bTw.optKind,
+            optCss: bTw.optCss || '',
+            optLabel: bTw.optLabel || ''
+          });
+        });
+      });
+    };
+    pushSectionClauses(parsedTw, parsedCn, false);
+    if (parsedPendCn.clauses && parsedPendCn.clauses.length > 0) {
+      pushSectionClauses(parsedPendTw, parsedPendCn, true);
+    }
+
     const fullDescCn = meta ? `${meta.zh_cn.pdesc || ''}\n${meta.zh_cn.desc || ''}` : '';
     const fullDescTw = meta ? `${meta.zh_tw.pdesc || ''}\n${meta.zh_tw.desc || ''}` : '';
 
-    if (meta) {
-      const linesCn = fullDescCn.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const linesTw = fullDescTw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      linesCn.forEach((line, i) => {
-        const twLine = linesTw[i] || toLang(line);
-        const cm = line.match(/^([①②③④⑤⑥⑦⑧])/);
-        if (cm) {
-          const shortCn = line.length > 44 ? `${line.slice(0, 44)}…` : line;
-          const shortTw = twLine.length > 44 ? `${twLine.slice(0, 44)}…` : twLine;
-          clausesCn.push({ sym: cm[1], full: line, short: shortCn });
-          clausesTw.push({ sym: cm[1], full: twLine, short: shortTw });
-          // 若同一行內嵌了「●...」子選項也一併提取
-          const inlineBulletsCn = line.split(/(?=[●•])/).slice(1);
-          const inlineBulletsTw = twLine.split(/(?=[●•])/).slice(1);
-          inlineBulletsCn.forEach((ib, bIdx) => {
-            bulletsCn.push(ib.replace(/^[●•]\s*/, '').trim());
-            bulletsTw.push((inlineBulletsTw[bIdx] || toLang(ib)).replace(/^[●•]\s*/, '').trim());
-          });
-        } else if (line.startsWith('●') || line.startsWith('•')) {
-          bulletsCn.push(line.replace(/^[●•]\s*/, '').trim());
-          bulletsTw.push(twLine.replace(/^[●•]\s*/, '').trim());
-        }
-      });
-    }
-
     // 1. 先跨行精準解析所有 Duel.SelectEffect(...) 與 Duel.SelectOption(...) 呼叫！
-    //    絕不讓 HINT_SELECTMSG 或 CLIENT_HINT 誤吃卡片上的「●」效果選項文字！
     const optionBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectEffect|SelectOption)');
     let bulletCursor = 0;
     for (const blk of optionBlocks) {
@@ -603,9 +686,15 @@
       if (bulletCursor + uniqueIds.length <= bulletsCn.length) {
         uniqueIds.forEach((idx) => {
           if (!res.has(idx)) {
+            const bTw = bulletsTw[bulletCursor];
+            const bCn = bulletsCn[bulletCursor];
             res.set(idx, {
-              tw: `● ${bulletsTw[bulletCursor]}`,
-              cn: `● ${bulletsCn[bulletCursor]}`
+              tw: `● ${bTw.text}`,
+              cn: `● ${bCn.text}`,
+              optKind: bTw.optKind || null,
+              optCss: bTw.optCss || '',
+              optLabelTw: bTw.optLabel || '',
+              optLabelCn: bCn.optLabel || ''
             });
           }
           bulletCursor++;
@@ -619,13 +708,18 @@
             }
           });
         } else {
-          // 若仍有剩餘「●」子選項則優先對應，否則從後續分支註解提取
           uniqueIds.forEach((idx) => {
             if (res.has(idx)) return;
             if (bulletCursor < bulletsCn.length) {
+              const bTw = bulletsTw[bulletCursor];
+              const bCn = bulletsCn[bulletCursor];
               res.set(idx, {
-                tw: `● ${bulletsTw[bulletCursor]}`,
-                cn: `● ${bulletsCn[bulletCursor]}`
+                tw: `● ${bTw.text}`,
+                cn: `● ${bCn.text}`,
+                optKind: bTw.optKind || null,
+                optCss: bTw.optCss || '',
+                optLabelTw: bTw.optLabel || '',
+                optLabelCn: bCn.optLabel || ''
               });
               bulletCursor++;
             }
@@ -634,7 +728,7 @@
       }
     }
 
-    // 2. 解析 Duel.SelectYesNo / SelectEffectYesNo (例如「那之後，可以讓自己墓地的...」選發後續處理)
+    // 2. 解析 Duel.SelectYesNo / SelectEffectYesNo
     const yesNoBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectYesNo|SelectEffectYesNo)');
     const thenCanTw = [];
     const thenCanCn = [];
@@ -659,9 +753,9 @@
       }
     }
 
-    // 3. 逐行掃描 SetDescription (對應卡片 ①②③ 條款)、CLIENT_HINT 與 HINT_SELECTMSG
+    // 3. 收集所有 SetDescription(aux.Stringid(id, idx)) 並以條款語意＋HOPT/SOPT特徵＋順序精準配對（自動跳過無 SetDescription 的永續效果！）
     const lines = luaText.split(/\r?\n/);
-    let effectOrdinal = 0;
+    const setDescCalls = [];
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -672,7 +766,7 @@
         if (res.has(idx)) continue;
 
         const windowText = lines.slice(Math.max(0, i - 3), Math.min(lines.length, i + 7)).join('\n');
-        const effectBlock = lines.slice(Math.max(0, i - 4), Math.min(lines.length, i + 13)).join('\n');
+        const effectBlock = lines.slice(Math.max(0, i - 4), Math.min(lines.length, i + 16)).join('\n');
         const isTriggerEff = /EFFECT_TYPE_TRIGGER_[OF]|EFFECT_TYPE_FLIP/i.test(effectBlock) && !/EFFECT_TYPE_QUICK_[OF]|EFFECT_TYPE_IGNITION/i.test(effectBlock);
         let nearestComment = '';
         for (let k = i; k >= Math.max(0, i - 5); k--) {
@@ -686,16 +780,14 @@
         const isClientHint = /EFFECT_FLAG_CLIENT_HINT/.test(windowText);
         const isHintSelectMsg = /HINT_SELECTMSG/.test(line);
 
-        if (!isClientHint && !isHintSelectMsg && /SetDescription/.test(line) && effectOrdinal < clausesCn.length) {
-          res.set(idx, {
-            tw: `${clausesTw[effectOrdinal].short}`,
-            cn: `${clausesCn[effectOrdinal].short}`,
-            fullTw: clausesTw[effectOrdinal].full,
-            fullCn: clausesCn[effectOrdinal].full,
-            sym: clausesTw[effectOrdinal].sym,
-            isTrigger: isTriggerEff
+        if (!isClientHint && !isHintSelectMsg && /SetDescription/.test(line)) {
+          setDescCalls.push({
+            idx,
+            effectBlock,
+            isTriggerEff,
+            isPhaseEnd: /PHASE_END/.test(effectBlock),
+            nearestComment
           });
-          effectOrdinal++;
         } else if (isHintSelectMsg) {
           const hintPair = translateLuaCommentHint(nearestComment);
           res.set(idx, {
@@ -712,7 +804,20 @@
           if (hintPair) {
             res.set(idx, { tw: hintPair[0], cn: hintPair[1], isTrigger: isTriggerEff });
           } else if (clausesTw.length === 1) {
-            res.set(idx, { tw: clausesTw[0].short, cn: clausesCn[0].short, fullTw: clausesTw[0].full, fullCn: clausesCn[0].full, isTrigger: isTriggerEff });
+            const c0Tw = clausesTw[0];
+            const c0Cn = clausesCn[0];
+            res.set(idx, {
+              tw: c0Tw.short,
+              cn: c0Cn.short,
+              fullTw: c0Tw.full,
+              fullCn: c0Cn.full,
+              sym: c0Tw.sym,
+              optKind: c0Tw.optKind,
+              optCss: c0Tw.optCss,
+              optLabelTw: c0Tw.optLabel,
+              optLabelCn: c0Cn.optLabel,
+              isTrigger: isTriggerEff
+            });
           } else {
             res.set(idx, {
               tw: `適用效果 #${idx + 1}`,
@@ -721,6 +826,56 @@
             });
           }
         }
+      }
+    }
+
+    // 找出所有非純被動效果條款索引，與 SetDescription 進行最高分精準對位
+    const candidateIndices = clausesCn
+      .map((c, ci) => ({ c, ci }))
+      .filter(x => x.c.optKind !== 'passive')
+      .map(x => x.ci);
+    const activePool = candidateIndices.length >= setDescCalls.length
+      ? candidateIndices
+      : clausesCn.map((_, ci) => ci);
+
+    const usedClauseIdx = new Set();
+    let lastPickedOrder = -1;
+    for (const call of setDescCalls) {
+      let bestCi = -1;
+      let bestScore = -999;
+      for (const ci of activePool) {
+        if (usedClauseIdx.has(ci)) continue;
+        let sc = scoreLuaBlockAgainstClause(call.effectBlock, clausesCn[ci].cnBody, clausesCn[ci].optKind, call.isPhaseEnd);
+        if (ci > lastPickedOrder) sc += 1.5; // 同順序微小加分作平手決勝
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestCi = ci;
+        }
+      }
+      if (bestCi >= 0) {
+        usedClauseIdx.add(bestCi);
+        lastPickedOrder = bestCi;
+        const cTw = clausesTw[bestCi];
+        const cCn = clausesCn[bestCi];
+        res.set(call.idx, {
+          tw: cTw.short,
+          cn: cCn.short,
+          fullTw: cTw.full,
+          fullCn: cCn.full,
+          sym: cTw.sym,
+          optKind: cTw.optKind,
+          optCss: cTw.optCss,
+          optLabelTw: cTw.optLabel,
+          optLabelCn: cCn.optLabel,
+          isTrigger: call.isTriggerEff
+        });
+      } else {
+        const hintPair = translateLuaCommentHint(call.nearestComment);
+        res.set(call.idx, {
+          tw: hintPair ? hintPair[0] : `適用效果 #${call.idx + 1}`,
+          cn: hintPair ? hintPair[1] : `适用效果 #${call.idx + 1}`,
+          isTrigger: call.isTriggerEff
+        });
       }
     }
     return res;
@@ -772,29 +927,53 @@
     return t(`效果 #${idx + 1}`, `效果 #${idx + 1}`);
   }
 
-  function decodeClauseSymFromDesc(descBig, cardCode) {
+  function decodeClauseInfoFromDesc(descBig, cardCode) {
     const d = typeof descBig === 'bigint' ? descBig : BigInt(descBig || 0);
-    if (d < 1048576n) return '';
-    const code = Number(d >> 20n) || Number(cardCode || 0);
-    const idx = Number(d & 0xfffffn);
-    const cardMap = luaDescCache.get(code);
-    if (cardMap && cardMap.has(idx) && cardMap.get(idx).sym) {
-      return cardMap.get(idx).sym;
+    const fallbackCode = Number(cardCode || 0);
+    if (d >= 1048576n) {
+      const code = Number(d >> 20n) || fallbackCode;
+      const idx = Number(d & 0xfffffn);
+      const cardMap = luaDescCache.get(code);
+      if (cardMap && cardMap.has(idx)) {
+        const item = cardMap.get(idx);
+        return {
+          sym: item.sym || '',
+          optKind: item.optKind || null,
+          optCss: item.optCss || '',
+          optLabel: isTw() ? (item.optLabelTw || '') : (item.optLabelCn || ''),
+          fullText: isTw() ? (item.fullTw || item.tw || '') : (item.fullCn || item.cn || '')
+        };
+      }
     }
-    return '';
+    // 針對魔法／陷阱或單效果卡未額外呼叫 SetDescription (desc=0) 時，自動對應唯一可發動條款的一回合一次屬性
+    if (fallbackCode > 0) {
+      const meta = getCardMeta(fallbackCode);
+      if (meta) {
+        const parsed = analyzeSectionClausesFallback(meta, 'monster', isTw() ? 'zh_tw' : 'zh_cn');
+        const active = (parsed.clauses || []).filter(c => c.optKind !== 'passive');
+        if (active.length === 1) {
+          const c0 = active[0];
+          const sym = c0.symbol || '';
+          const body = c0.dispBody || '';
+          return {
+            sym,
+            optKind: c0.optKind || null,
+            optCss: c0.optCss || '',
+            optLabel: c0.optLabel || '',
+            fullText: `${sym ? `${sym}：` : ''}${body}`
+          };
+        }
+      }
+    }
+    return { sym: '', optKind: null, optCss: '', optLabel: '', fullText: '' };
+  }
+
+  function decodeClauseSymFromDesc(descBig, cardCode) {
+    return decodeClauseInfoFromDesc(descBig, cardCode).sym;
   }
 
   function decodeFullClauseFromDesc(descBig, cardCode) {
-    const d = typeof descBig === 'bigint' ? descBig : BigInt(descBig || 0);
-    if (d < 1048576n) return '';
-    const code = Number(d >> 20n) || Number(cardCode || 0);
-    const idx = Number(d & 0xfffffn);
-    const cardMap = luaDescCache.get(code);
-    if (cardMap && cardMap.has(idx)) {
-      const item = cardMap.get(idx);
-      return isTw() ? (item.fullTw || item.tw || '') : (item.fullCn || item.cn || '');
-    }
-    return '';
+    return decodeClauseInfoFromDesc(descBig, cardCode).fullText;
   }
 
   function getHintSelectTitle(hintNum, fallbackTw, fallbackCn) {
@@ -1418,6 +1597,7 @@
         duelState.normalSummonUsedThisTurn = [false, false];
         duelState.activeAttack = null;
         duelState.lingeringCardCodes = [];
+        duelState.turnUsedHoptKeys = [];
         duelState.aiPhaseActionCount = 0;
         duelState.aiUsedActKeys.clear();
         pushLog(`=== [Turn ${duelState.turnNumber}] ${getPlayerName(uiSide)} ${t('的回合', '的回合')} ===`, 'system');
@@ -1591,8 +1771,20 @@
 
       case OcgMessageType.CHAINING: {
         const side = toUiSide(m.triggering_controller);
-        const sym = decodeClauseSymFromDesc(m.description, m.code);
+        const clauseInfo = decodeClauseInfoFromDesc(m.description, m.code);
+        const sym = clauseInfo.sym;
         const cardName = getCardNameByCode(m.code);
+        if (clauseInfo.optKind === 'dopt') {
+          const dKey = `${side}:${Number(m.code)}:${sym || 'ALL'}`;
+          if (duelState.duelUsedDoptKeys && !duelState.duelUsedDoptKeys.includes(dKey)) {
+            duelState.duelUsedDoptKeys.push(dKey);
+          }
+        } else if (['hopt', 'hopt_card_act', 'hopt_shared', 'hopt_multi'].includes(clauseInfo.optKind)) {
+          const hKey = `${side}:${Number(m.code)}:${clauseInfo.optKind === 'hopt_shared' ? 'SHARED' : (sym || 'ALL')}`;
+          if (duelState.turnUsedHoptKeys && !duelState.turnUsedHoptKeys.includes(hKey)) {
+            duelState.turnUsedHoptKeys.push(hKey);
+          }
+        }
         duelState.lastChainingInfo = {
           chainSize: m.chain_size,
           code: m.code,
@@ -2125,6 +2317,14 @@
       spotlight,
       setTurnEntries: duelState.setTurnByLocKey ? [...duelState.setTurnByLocKey.entries()] : [],
       lingeringCardCodes: (duelState.lingeringCardCodes || []).slice(),
+      turnUsedHoptKeys: (duelState.turnUsedHoptKeys || []).map(k => {
+        const [sStr, ...rest] = String(k).split(':');
+        return `${flipSide(Number(sStr))}:${rest.join(':')}`;
+      }),
+      duelUsedDoptKeys: (duelState.duelUsedDoptKeys || []).map(k => {
+        const [sStr, ...rest] = String(k).split(':');
+        return `${flipSide(Number(sStr))}:${rest.join(':')}`;
+      }),
       normalSummonUsedThisTurn: flip ? [ns[1], ns[0]] : [ns[0], ns[1]],
       activeAttack: duelState.activeAttack ? { ...duelState.activeAttack } : null,
       cards,
@@ -2180,13 +2380,18 @@
         pr._anyLuaTrigger = anyLuaTrig;
         pr._hasTriggerOption = hasTrigOpt;
         pr._freeTimingDesc = describeFreeChainTiming(Number(pr.combinedTiming || 0), anyLuaTrig || hasTrigOpt);
-        pr.selects = pr.selects.map(s => ({
-          ...s,
-          _sym: decodeClauseSymFromDesc(s.description, s.code),
-          _clause: decodeFullClauseFromDesc(s.description, s.code),
-          _zTag: formatZoneShort(s.controller, s.location, s.sequence),
-          _isTrig: isSelectEntryTriggerEffect(s)
-        }));
+        pr.selects = pr.selects.map(s => {
+          const ci = decodeClauseInfoFromDesc(s.description, s.code);
+          return {
+            ...s,
+            _sym: ci.sym,
+            _clause: ci.fullText,
+            _optLabel: ci.optLabel,
+            _optCss: ci.optCss,
+            _zTag: formatZoneShort(s.controller, s.location, s.sequence),
+            _isTrig: isSelectEntryTriggerEffect(s)
+          };
+        });
       } else if ((pr.kind === 'pick_cards' || pr.kind === 'pick_tribute') && Array.isArray(pr.selects)) {
         pr.selects = pr.selects.map(c => ({
           ...c,
@@ -2642,17 +2847,21 @@
     (msg.activates || []).forEach((e, idx) => {
       const k = makeLocKey(e.controller, e.location, e.sequence, -1);
       const multi = (actCountPerCard.get(k) || 0) > 1;
-      const sym = decodeClauseSymFromDesc(e.description, e.code);
+      const symInfo = decodeClauseInfoFromDesc(e.description, e.code);
+      const sym = symInfo.sym;
       const desc = decodeDescriptionBigInt(e.description, e.code);
+      const optSuffix = symInfo.optLabel ? ` · ${symInfo.optLabel}` : '';
       let lbl = t('發動效果', '发动效果');
       if (e.description === 1160n) {
         lbl = t('放置在靈擺區域', '放置在灵摆区域');
       } else if (sym) {
-        lbl = `${t('發動效果', '发动效果')} ${sym}${multi && desc ? ` (${desc.slice(0, 18)})` : ''}`;
+        lbl = `${t('發動效果', '发动效果')} ${sym}${optSuffix}${multi && desc ? ` (${desc.slice(0, 14)})` : ''}`;
       } else if (multi && desc) {
-        lbl = `${t('發動', '发动')}：${desc.slice(0, 22)}`;
+        lbl = `${t('發動', '发动')}：${desc.slice(0, 18)}${optSuffix}`;
       } else if (desc && e.description < 1048576n) {
         lbl = desc;
+      } else if (optSuffix) {
+        lbl = `${t('發動效果', '发动效果')}${optSuffix}`;
       }
       addAct(e, lbl, SelectIdleCMDAction.SELECT_ACTIVATE, idx);
     });
@@ -2683,8 +2892,9 @@
       addAct(e, t('宣言攻擊', '宣言攻击'), SelectBattleCMDAction.SELECT_BATTLE, idx);
     });
     (msg.chains || []).forEach((e, idx) => {
-      const sym = decodeClauseSymFromDesc(e.description, e.code);
-      addAct(e, `${t('發動效果', '发动效果')}${sym ? ` ${sym}` : ''}`, SelectBattleCMDAction.SELECT_CHAIN, idx);
+      const symInfo = decodeClauseInfoFromDesc(e.description, e.code);
+      const optSuffix = symInfo.optLabel ? ` · ${symInfo.optLabel}` : '';
+      addAct(e, `${t('發動效果', '发动效果')}${symInfo.sym ? ` ${symInfo.sym}` : ''}${optSuffix}`, SelectBattleCMDAction.SELECT_CHAIN, idx);
     });
 
     return map;
@@ -2800,15 +3010,26 @@
         const tooManyActions = duelState.aiPhaseActionCount > 22;
 
         if (!tooManyActions) {
-          // 1. 優先發動手牌/場上/墓地可推進展開的效果 (同一非一回合一次效果每階段至多發動 1 次防止死循環)
+          // 1. 優先發動手牌/場上/墓地可推進展開的效果
+          //    對場上卡區分格子 sequence（讓 2 張「單卡1回合1次／無限制」同名卡可各自發動），對非 HOPT 手牌/墓地卡允許最多發動 2 次以利第 2 張推進展開
           if (msg.activates && msg.activates.length > 0) {
+            const getActKeyAndCap = (a) => {
+              const info = decodeClauseInfoFromDesc(a.description, a.code);
+              const isFieldLoc = a.location === OcgLocation.MZONE || a.location === OcgLocation.SZONE;
+              const actKey = isFieldLoc
+                ? `${a.code}:${a.location}:${a.sequence}:${String(a.description)}`
+                : `${a.code}:${a.location}:${String(a.description)}`;
+              const isNonHopt = !info.optKind || info.optKind === 'none' || info.optKind === 'sopt' || info.optKind === 'faceup_once';
+              const cap = (!isFieldLoc && isNonHopt) ? 2 : 1;
+              return { actKey, cap };
+            };
             const pickIdx = msg.activates.findIndex(a => {
-              const actKey = `${a.code}:${a.location}:${String(a.description)}`;
-              return (duelState.aiUsedActKeys.get(actKey) || 0) < 1;
+              const { actKey, cap } = getActKeyAndCap(a);
+              return (duelState.aiUsedActKeys.get(actKey) || 0) < cap;
             });
             if (pickIdx >= 0) {
               const chosen = msg.activates[pickIdx];
-              const actKey = `${chosen.code}:${chosen.location}:${String(chosen.description)}`;
+              const { actKey } = getActKeyAndCap(chosen);
               duelState.aiUsedActKeys.set(actKey, (duelState.aiUsedActKeys.get(actKey) || 0) + 1);
               return {
                 type: OcgResponseType.SELECT_IDLECMD,
@@ -3467,12 +3688,15 @@
       case OcgMessageType.SELECT_EFFECTYN: {
         const cardName = getCardNameByCode(msg.code);
         const desc = resolveTriggerSubDesc(msg.code, msg.description, msg.location);
+        const ci = decodeClauseInfoFromDesc(msg.description, msg.code);
         const zoneStr = withPerspective(targetTeam, () => formatZoneShort(msg.controller, msg.location, msg.sequence));
         const yes = await waitForPlayerDecision(sessionId, {
           kind: 'confirm_yes_no',
           code: msg.code,
+          optLabel: ci.optLabel || '',
+          optCss: ci.optCss || '',
           headTitle: t('誘發 / 選發效果確認', '诱发 / 选发效果确认'),
-          title: `${t('是否發動', '是否发动')}【${zoneStr}】「${cardName}」${t('的效果？', '的效果？')}`,
+          title: `${t('是否發動', '是否发动')}【${zoneStr}】「${cardName}」${ci.sym ? ` ${ci.sym}` : ''}${t('的效果？', '的效果？')}`,
           subDesc: desc
         }, targetTeam);
         return { type: OcgResponseType.SELECT_EFFECTYN, yes: Boolean(yes) };
@@ -3878,6 +4102,8 @@
       spotlight: null,
       setTurnByLocKey: new Map(),
       lingeringCardCodes: [],
+      turnUsedHoptKeys: [],
+      duelUsedDoptKeys: [],
       lastSelectHintByPlayer: { 0: 0n, 1: 0n },
       normalSummonUsedThisTurn: [false, false],
       activeAttack: null,
@@ -5269,6 +5495,63 @@
     });
   }
 
+  function renderStructuredDetailSectionHtml(meta, section = 'monster', instSide = null) {
+    const lang = isTw() ? 'zh_tw' : 'zh_cn';
+    const rawFallback = section === 'pendulum'
+      ? (lang === 'zh_tw' ? meta.zh_tw.pdesc : meta.zh_cn.pdesc)
+      : (lang === 'zh_tw' ? meta.zh_tw.desc : meta.zh_cn.desc);
+    const parsed = analyzeSectionClausesFallback(meta, section, lang);
+    if (!parsed || !parsed.clauses || parsed.clauses.length === 0) {
+      return `<div class="mdd-detail-txt">${esc((rawFallback || '').trim())}</div>`;
+    }
+    const hSet = new Set((duelState && duelState.turnUsedHoptKeys) || []);
+    const dSet = new Set((duelState && duelState.duelUsedDoptKeys) || []);
+    const checkSide = (instSide === 0 || instSide === 1) ? instSide : 0;
+
+    const bannersHtml = (parsed.optBanners || []).map(b =>
+      `<div class="mdd-opt-banner">${esc(b)}</div>`
+    ).join('');
+    const reqHtml = parsed.summonReq
+      ? `<div class="mdd-opt-req-line">${esc(parsed.summonReq)}</div>`
+      : '';
+    const notesHtml = (parsed.headerNotes || []).map(n =>
+      `<div class="mdd-opt-req-line">${esc(n)}</div>`
+    ).join('');
+
+    const clausesHtml = (parsed.clauses || []).map(cl => {
+      const sym = cl.symbol || '';
+      const isDoptUsed = cl.optKind === 'dopt' && dSet.has(`${checkSide}:${meta.id}:${sym || 'ALL'}`);
+      const isHoptUsed = ['hopt', 'hopt_card_act', 'hopt_shared', 'hopt_multi'].includes(cl.optKind) &&
+        hSet.has(`${checkSide}:${meta.id}:${cl.optKind === 'hopt_shared' ? 'SHARED' : (sym || 'ALL')}`);
+      const usedPill = isDoptUsed
+        ? `<span class="mdd-opt-used-pill">${t('本局已用', '本局已用')}</span>`
+        : (isHoptUsed ? `<span class="mdd-opt-used-pill">${t('本回合已用', '本回合已用')}</span>` : '');
+
+      const bulletsHtml = (cl.bullets && cl.bullets.length > 0)
+        ? `<div class="mdd-clause-bullets">${cl.bullets.map(b => `
+            <div class="mdd-clause-bullet">
+              ${b.optLabel ? `<span class="mdd-opt-tag ${b.optCss || 'is-hopt'}" style="margin-right:4px;">${esc(b.optLabel)}</span>` : ''}
+              <span>● ${esc(b.dispBody)}</span>
+            </div>
+          `).join('')}</div>`
+        : '';
+
+      return `
+        <div class="mdd-clause-item ${(isHoptUsed || isDoptUsed) ? 'is-hopt-used' : ''}">
+          <div class="mdd-clause-head">
+            ${sym ? `<span class="mdd-clause-num">${esc(sym)}</span>` : ''}
+            ${cl.optLabel ? `<span class="mdd-opt-tag ${cl.optCss || 'is-none'}">${esc(cl.optLabel)}</span>` : ''}
+            ${usedPill}
+          </div>
+          ${cl.dispBody ? `<div class="mdd-clause-body">${esc(cl.dispBody)}</div>` : ''}
+          ${bulletsHtml}
+        </div>
+      `;
+    }).join('');
+
+    return `${bannersHtml}${reqHtml}${notesHtml}<div class="mdd-clause-list">${clausesHtml}</div>`;
+  }
+
   function buildCardDetailBodyHtml(inst, fallbackCode = 0) {
     const targetCode = Number(fallbackCode || (inst && isCardPublicToPlayer(inst) ? inst.cardId : 0));
     if (!inst && !targetCode) {
@@ -5300,6 +5583,7 @@
     const ovHtml = inst && inst.overlays && inst.overlays.length > 0
       ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('疊放超量素材', '叠放超量素材')} (${inst.overlays.length})</div><div class="mdd-detail-txt">${inst.overlays.map(c => `● ${esc(getCardNameByCode(c))}`).join('\n')}</div></div>`
       : '';
+    const instSide = inst ? inst.controller : null;
 
     return `
       <div class="mdd-detail-head">
@@ -5311,8 +5595,8 @@
         </div>
       </div>
       ${ovHtml}
-      ${langObj.pdesc ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('靈擺效果', '灵摆效果')}</div><div class="mdd-detail-txt">${esc(langObj.pdesc.trim())}</div></div>` : ''}
-      <div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('卡片效果', '卡片效果')}</div><div class="mdd-detail-txt">${esc((langObj.desc || '').trim())}</div></div>
+      ${langObj.pdesc ? `<div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('靈擺效果', '灵摆效果')}</div>${renderStructuredDetailSectionHtml(meta, 'pendulum', instSide)}</div>` : ''}
+      <div class="mdd-detail-box"><div class="mdd-detail-lbl">${t('卡片效果', '卡片效果')}</div>${renderStructuredDetailSectionHtml(meta, 'monster', instSide)}</div>
     `;
   }
 
@@ -6126,11 +6410,12 @@
       return;
     }
 
-    // 12. SELECT_EFFECTYN / SELECT_YESNO 確認彈窗 (可直接查看完整卡片效果)
+    // 12. SELECT_EFFECTYN / SELECT_YESNO 確認彈窗 (可直接查看完整卡片效果與一回合一次限制)
     if (pr.kind === 'confirm_yes_no') {
       const ynMeta = pr.code > 0 ? getCardMeta(pr.code) : null;
-      const ynLang = ynMeta ? (isTw() ? ynMeta.zh_tw : ynMeta.zh_cn) : null;
-      const fullCardDesc = ynLang ? `${ynLang.pdesc ? ynLang.pdesc.trim() + '\n' : ''}${(ynLang.desc || '').trim()}` : '';
+      const ynOptTag = pr.optLabel
+        ? `<span class="mdd-opt-tag ${pr.optCss || 'is-none'}" style="margin-bottom:0.25rem;">${esc(pr.optLabel)}</span>`
+        : '';
       backdrop.innerHTML = `
         <div class="mdd-modal">
           <div class="mdd-modal-head"><strong>${esc(pr.headTitle || t('效果發動確認', '效果发动确认'))}</strong>${peekFieldBtnHtml}</div>
@@ -6139,13 +6424,14 @@
               <img src="${getCardPrimaryImg(pr.code)}" alt="" style="width:62px;border-radius:5px;flex-shrink:0;" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${pr.code})">
               <div style="min-width:0;flex:1;">
                 <div class="mdd-confirm-text" style="margin-bottom:0.25rem;font-weight:800;">${esc(pr.title)}</div>
+                ${ynOptTag}
                 ${pr.subDesc ? `<div class="mdd-clause-highlight">${esc(pr.subDesc)}</div>` : ''}
               </div>
             </div>` : `<div class="mdd-confirm-text">${esc(pr.title)}</div>`}
-            ${fullCardDesc ? `
+            ${ynMeta ? `
               <div class="mdd-detail-box">
                 <div class="mdd-detail-lbl">${t('完整卡片效果', '完整卡片效果')}</div>
-                <div class="mdd-detail-txt" style="max-height:175px;overflow-y:auto;">${esc(fullCardDesc)}</div>
+                <div style="max-height:210px;overflow-y:auto;">${renderStructuredDetailSectionHtml(ynMeta, 'monster', 0)}</div>
               </div>
             ` : ''}
           </div>
@@ -6176,8 +6462,9 @@
         const pickIdx = Number(pr._confirmPickIdx);
         const s = pr.selects[pickIdx];
         const name = getCardNameByCode(s.code);
-        const sym = s._sym !== undefined ? s._sym : decodeClauseSymFromDesc(s.description, s.code);
-        const specificClause = s._clause !== undefined ? s._clause : decodeFullClauseFromDesc(s.description, s.code);
+        const ci = s._sym !== undefined ? { sym: s._sym, fullText: s._clause, optLabel: s._optLabel, optCss: s._optCss } : decodeClauseInfoFromDesc(s.description, s.code);
+        const sym = ci.sym;
+        const specificClause = ci.fullText;
         const zTag = s._zTag || formatZoneShort(s.controller, s.location, s.sequence);
         const instKey = makeLocKey(s.controller, s.location, s.sequence, -1);
         const matchedInstId = duelState.locToInstId ? duelState.locToInstId.get(instKey) : null;
@@ -6194,7 +6481,7 @@
             </div>
             <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.65rem;">
               <div class="mdd-chain-confirm-banner">
-                <span>${t('即將從', '即将从')}【<strong>${esc(zTag)}</strong>】${t('發動', '发动')}「<strong>${esc(name)}</strong>」${sym ? ` ${esc(sym)}` : ''} ${t('的效果，請確認卡片效果後決定是否發動：', '的效果，请确认卡片效果后决定是否发动：')}</span>
+                <span>${t('即將從', '即将从')}【<strong>${esc(zTag)}</strong>】${t('發動', '发动')}「<strong>${esc(name)}</strong>」${sym ? ` ${esc(sym)}` : ''} ${ci.optLabel ? `<span class="mdd-opt-tag ${ci.optCss || 'is-none'}" style="margin-left:4px;">${esc(ci.optLabel)}</span>` : ''} ${t('的效果，請確認卡片效果後決定是否發動：', '的效果，请确认卡片效果后决定是否发动：')}</span>
                 ${specificClause ? `<div class="mdd-clause-highlight">${esc(specificClause)}</div>` : ''}
               </div>
               <div class="mdd-chain-confirm-detail">

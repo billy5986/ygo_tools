@@ -3,21 +3,24 @@
  * 風格延續現有深色戰術主題，純淨無 Emoji、桌機/平板/手機全響應式
  * ============================================================================ */
 
-/* 牌組抽屜中的「開始演牌」主行動按鈕 */
+/* 牌組抽屜中的「電腦對戰」與「對戰房間」雙主行動按鈕（高度、圓角、字級與陰影完全統一） */
 .btn-start-simulator {
   width: 100%;
-  height: 40px;
-  margin-bottom: 0.6rem;
+  height: 42px;
+  margin: 0;
+  padding: 0 0.85rem;
   background: linear-gradient(135deg, #0284c7, #2563eb);
   border: 1px solid #38bdf8;
   color: #ffffff;
   font-size: 0.94rem;
   font-weight: 700;
   letter-spacing: 0.5px;
+  line-height: 1;
   border-radius: var(--radius-md, 10px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);

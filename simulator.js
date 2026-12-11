@@ -785,7 +785,7 @@
       .replace(/受到的战斗伤害只有[1１一]次/g, '')
       .replace(/通常召唤外加上只有[1１一]次/g, '')
       .replace(/[1１一]回合魔法[·・]陷阱卡只能发动[1１一]次|[1１一]回合只能有[1１一]次把魔法[·・]陷阱卡发动/g, '');
-    if (/(?:[1１一]回合[1１一]次|回合(?:的(?:自己|对方)?(?:主要|准备|结束|战斗)阶段)?(?:时)?(?:才能发动|只有|可以发动)?[1１一]次|[1１一]回合(?:只能|只有|可以)(?:使用|发动|改变|适用|有)[1１一]次)/.test(cleanSopt)) {
+    if (/(?:[1１一]回合[1１一]次|(?:自己[·・]对方|对方|自己)的?回合(?:的?(?:主要|准备|结束|战斗)阶段)?(?:才能发动|可以发动|发动)?[1１一]次|(?:主要|准备|结束|战斗)阶段[1１一]次|回合(?:的(?:自己|对方)?(?:主要|准备|结束|战斗)阶段)?(?:时)?(?:才能发动|只有|可以发动)?[1１一]次|[1１一]回合(?:只能|只有|可以)(?:使用|发动|改变|适用|有)[1１一]次)/.test(cleanSopt)) {
       return 'sopt';
     }
     return 'none';
@@ -847,47 +847,57 @@
     const sharedHoptGroups = [];
 
     cnRaw.split(/[\r\n。]+/).map(s => s.trim()).filter(Boolean).forEach(sent => {
+      if (/^([①-⑩]|\(\d+\)|●|•)/.test(sent)) return;
       if (!/(?:这个卡名|此卡名|「[^」]+」|自己对「[^」]+」)/.test(sent)) return;
 
-      if (/决斗中/.test(sent) && /[1１一]次/.test(sent)) {
-        const dNumRe = /([①②③④⑤⑥⑦⑧⑨⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^。；]*?决斗中(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/g;
-        let dm;
-        let hitD = false;
-        while ((dm = dNumRe.exec(sent)) !== null) {
-          hitD = true;
-          Array.from(dm[1]).forEach(ch => doptSet.add(ch));
+      // 以逗號與分號切分子句，防止「①的效果在同一連鎖上只能發動1次，②的效果1回合只能使用1次」或「②的效果1回合只能使用1次，①②的效果發動的決鬥中...」跨子句誤判！
+      const segs = sent.split(/[，,；;]/).map(x => x.trim()).filter(Boolean);
+      for (const seg of segs) {
+        const sharedM = seg.match(/([①②③④⑤⑥⑦⑧⑨⑩]+)?(?:的)?(?:怪兽|灵摆)?效果[1１一]回合只能有[1１一]次使用其中任意[1１一]个/);
+        if (sharedM) {
+          const syms = sharedM[1] ? Array.from(sharedM[1]) : null;
+          sharedHoptGroups.push({
+            symbols: syms,
+            groupId: syms ? syms.join('') : 'ALL'
+          });
+          continue;
         }
-        if (!hitD && /(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果(?:在)?决斗中(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(sent)) {
-          doptAll = true;
-        }
-      }
 
-      const sharedM = sent.match(/(?:这个卡名|此卡名|「[^」]+」)的([①②③④⑤⑥⑦⑧⑨⑩]+)?(?:的)?(?:怪兽|灵摆)?效果[1１一]回合只能有[1１一]次使用其中任意[1１一]个/);
-      if (sharedM) {
-        const syms = sharedM[1] ? Array.from(sharedM[1]) : null;
-        sharedHoptGroups.push({
-          symbols: syms,
-          groupId: syms ? syms.join('') : 'ALL'
-        });
-        return;
-      }
+        if (/同一连锁上/.test(seg)) {
+          continue;
+        }
 
-      if (/[1１一]回合/.test(sent)) {
-        if (/(?:这个卡名|此卡名|「[^」]+」)的以下效果[1１一]回合各能(?:选择|使用|发动|适用)[1１一]次/.test(sent)) {
-          bulletHoptAll = true;
+        if (/决斗中/.test(seg) && /[1１一]次/.test(seg) && !/发动的决斗/.test(seg)) {
+          const dNumRe = /([①②③④⑤⑥⑦⑧⑨⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^①-⑩]*?决斗中(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/g;
+          let dm;
+          let hitD = false;
+          while ((dm = dNumRe.exec(seg)) !== null) {
+            hitD = true;
+            Array.from(dm[1]).forEach(ch => doptSet.add(ch));
+          }
+          if (!hitD && /(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果(?:在)?决斗中(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(seg)) {
+            doptAll = true;
+          }
+          continue;
         }
-        const hNumRe = /([①②③④⑤⑥⑦⑧⑨⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^。；]*?[1１一]回合(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/g;
-        let hm;
-        let hitH = false;
-        while ((hm = hNumRe.exec(sent)) !== null) {
-          hitH = true;
-          Array.from(hm[1]).forEach(ch => hoptSet.add(ch));
-        }
-        if (!hitH && (
-          /(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果[1１一]回合(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(sent) ||
-          /自己对「[^」]+」[1１一]回合只能有[1１一]次特殊召唤[^。]*那个效果[1１一]回合只能(?:使用|发动)[1１一]次/.test(sent)
-        )) {
-          hoptAll = true;
+
+        if (/[1１一]回合/.test(seg) && !/发动的回合|发动的决斗/.test(seg)) {
+          if (/(?:这个卡名|此卡名|「[^」]+」)的以下效果[1１一]回合各能(?:选择|使用|发动|适用)[1１一]次/.test(seg)) {
+            bulletHoptAll = true;
+          }
+          const hNumRe = /([①②③④⑤⑥⑦⑧⑨⑩]+)(?:的(?:怪兽|灵摆)?效果|的方法的特殊召唤)[^①-⑩]*?[1１一]回合(?:各能|只能)(?:使用|发动|有|适用)[1１一]次/g;
+          let hm;
+          let hitH = false;
+          while ((hm = hNumRe.exec(seg)) !== null) {
+            hitH = true;
+            Array.from(hm[1]).forEach(ch => hoptSet.add(ch));
+          }
+          if (!hitH && (
+            /(?:这个卡名|此卡名|「[^」]+」)的(?:每个|怪兽|灵摆)?效果[1１一]回合(?:只能|各能)(?:使用|发动|适用)[1１一]次/.test(seg) ||
+            /自己对「[^」]+」[1１一]回合只能有[1１一]次特殊召唤[^。]*那个效果[1１一]回合只能(?:使用|发动)[1１一]次/.test(seg)
+          )) {
+            hoptAll = true;
+          }
         }
       }
     });
@@ -975,6 +985,10 @@
           continue;
         }
         if (/不能通常召唤/.test(cnLine) && cnLines.length > i + 1) {
+          headerNotes.push(dispLine);
+          continue;
+        }
+        if (cnLines.slice(i + 1).some(l => /^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\))/.test(l))) {
           headerNotes.push(dispLine);
           continue;
         }

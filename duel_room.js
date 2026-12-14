@@ -444,9 +444,13 @@
       try { conn.close(); } catch (e) {}
       guestConns.delete(clientId);
     }
+    const wasDueling = roomState.status === 'dueling';
     if (roomState.duelistAId === clientId) roomState.duelistAId = null;
     if (roomState.duelistBId === clientId) roomState.duelistBId = null;
     pushRoomSysChat(`「${removed.name}」離開了房間`, `「${removed.name}」离开了房间`);
+    if (wasDueling && window.ygoDuel && typeof window.ygoDuel.handleRoomMemberDisconnected === 'function') {
+      window.ygoDuel.handleRoomMemberDisconnected(clientId);
+    }
     broadcastRoomState();
   }
 
@@ -566,8 +570,14 @@
     }
     if (activeRole === 'host' && activeRoomCode) {
       sendEnvelopeFromHost(null, 'ROOM_CLOSED', {});
+      if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
+        window.ygoDuel.close();
+      }
     } else if (activeRole === 'guest' && activeRoomCode) {
       sendEnvelopeToHost('LEAVE_ROOM', {});
+      if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
+        window.ygoDuel.close();
+      }
     }
     for (const [, conn] of guestConns.entries()) {
       try { conn.close(); } catch (e) {}
@@ -594,7 +604,7 @@
     renderFloatingRoomPill();
   }
 
-  async function createRoom() {
+  async function createRoom(retryCount = 0) {
     if (isConnecting) return;
     teardownRoomConnection();
     isConnecting = true;
@@ -687,10 +697,10 @@
         });
 
         peer.on('error', (err) => {
-          if (err && err.type === 'unavailable-id') {
-            // 房號碰撞，自動換新房號重試
+          if (err && err.type === 'unavailable-id' && retryCount < 3) {
+            // 房號碰撞，自動換新房號重試（上限 3 次避免無限遞迴）
             isConnecting = false;
-            createRoom();
+            createRoom(retryCount + 1);
             return;
           }
           console.warn('[DuelRoom Peer Host warning]', err);
@@ -777,9 +787,22 @@
         peer.on('error', (err) => {
           console.warn('[DuelRoom Peer Guest error]', err);
           if (!roomState) {
-            toast(t(`找不到房間 ${code} 或連線失敗，請確認房號是否正確`, `找不到房间 ${code} 或连接失败，请确认房号是否正确`));
-            teardownRoomConnection();
-            renderRoomOverlay();
+            // 若同機 BroadcastChannel 仍在運作，保留其連線機會，改由逾時計時器或手動取消統一收尾
+            if (bcChannel && err && err.type !== 'peer-unavailable') {
+              netStatusText = t('P2P 伺服器異常，嘗試區域／同機連線...', 'P2P 服务器异常，尝试局域／同机连线...');
+              renderRoomOverlay();
+              return;
+            }
+            if (!bcChannel || (err && err.type === 'peer-unavailable')) {
+              // 給同機 BroadcastChannel 一個短暫緩衝再回報失敗
+              setTimeout(() => {
+                if (activeRole === 'guest' && !roomState) {
+                  toast(t(`找不到房間 ${code} 或連線失敗，請確認房號是否正確`, `找不到房间 ${code} 或连接失败，请确认房号是否正确`));
+                  teardownRoomConnection();
+                  renderRoomOverlay();
+                }
+              }, bcChannel ? 1200 : 0);
+            }
           }
         });
       } catch (e) {
@@ -1308,21 +1331,50 @@
       });
     }
 
+    const copyTextWithFallback = async (text) => {
+      if (!text) return false;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (e) {}
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return Boolean(ok);
+      } catch (e) {
+        return false;
+      }
+    };
+
     const copyCodeBtn = document.getElementById('droomCopyCodeBtn');
     if (copyCodeBtn && roomState) {
-      copyCodeBtn.addEventListener('click', () => {
-        if (navigator.clipboard) navigator.clipboard.writeText(roomState.roomCode);
-        toast(t(`已複製房號：${roomState.roomCode}`, `已复制房号：${roomState.roomCode}`));
+      copyCodeBtn.addEventListener('click', async () => {
+        const ok = await copyTextWithFallback(roomState.roomCode);
+        toast(ok
+          ? t(`已複製房號：${roomState.roomCode}`, `已复制房号：${roomState.roomCode}`)
+          : t(`請手動複製房號：${roomState.roomCode}`, `请手动复制房号：${roomState.roomCode}`));
       });
     }
 
     const copyLinkBtn = document.getElementById('droomCopyLinkBtn');
     if (copyLinkBtn && roomState) {
-      copyLinkBtn.addEventListener('click', () => {
+      copyLinkBtn.addEventListener('click', async () => {
         const base = window.location.href.split('?')[0].split('#')[0];
         const link = `${base}?room=${encodeURIComponent(roomState.roomCode)}`;
-        if (navigator.clipboard) navigator.clipboard.writeText(link);
-        toast(t('已複製房間邀請連結！傳給朋友點開即可加入', '已复制房间邀请链接！传给朋友点开即可加入'));
+        const ok = await copyTextWithFallback(link);
+        toast(ok
+          ? t('已複製房間邀請連結！傳給朋友點開即可加入', '已复制房间邀请链接！传给朋友点开即可加入')
+          : t(`無法自動存取剪貼簿，請手動分享房號：${roomState.roomCode}`, `无法自动存取剪贴板，请手动分享房号：${roomState.roomCode}`));
       });
     }
 

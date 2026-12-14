@@ -941,8 +941,12 @@
         continue;
       }
 
-      // 子項目 ●
+      // 子項目 ●（若位於第一個編號條款 ① 之前，屬前置召喚手續而非獨立 ① 條款，避免產生重複 ①）
       if (cnLine.startsWith('●') || cnLine.startsWith('•')) {
+        if (clauses.length === 0 && cnLines.slice(i + 1).some(l => /^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\))/.test(l))) {
+          headerNotes.push(dispLine);
+          continue;
+        }
         const bCn = cnLine.slice(1).trim();
         const bDisp = dispLine.replace(/^[●•]\s*/, '').trim();
         if (clauses.length === 0) {
@@ -1030,7 +1034,7 @@
       cl.isCardActClause = Boolean(
         section === 'monster' &&
         (flags.isSpell || flags.isTrap) &&
-        ((!flags.staysOnFieldST && cIdx === 0 && !mentionsGyOrBanSelf) || /作为这张卡发动时的效果处理/.test(cl.cnText))
+        ((!flags.staysOnFieldST && cIdx === 0 && !mentionsGyOrBanSelf) || /作为这张卡的?发动时的效果处理/.test(cl.cnText))
       );
 
       const sharedGrp = sharedHoptGroups.find(g => !g.symbols || g.symbols.includes(cl.symbol));

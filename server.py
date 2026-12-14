@@ -12,7 +12,14 @@ import threading
 import time
 import webbrowser
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+def _parse_port_arg(argv):
+    for arg in argv[1:]:
+        if arg.isdigit():
+            return int(arg)
+    return 8765
+
+
+PORT = _parse_port_arg(sys.argv)
 HOST = "127.0.0.1"
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 

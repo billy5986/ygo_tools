@@ -5,7 +5,7 @@
 .droom-overlay {
   position: fixed;
   inset: 0;
-  z-index: 3100;
+  z-index: 3450;
   display: none;
   align-items: center;
   justify-content: center;

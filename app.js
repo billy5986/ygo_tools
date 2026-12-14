@@ -100,6 +100,7 @@
     ['盖放', '覆蓋'],
     ['里侧表示', '裡側表示'],
     ['里侧守备表示', '裡側守備表示'],
+    ['里侧', '裡側'],
     ['表侧表示', '表側表示'],
     ['表侧攻击表示', '表側攻擊表示'],
     ['表侧守备表示', '表側守備表示'],
@@ -312,6 +313,14 @@
     for (let i = 0; i < result.length; i++) {
       const ch = result[i];
       out += s2tDict[ch] || ch;
+    }
+    // 修正 OpenCC (s2twp) 軟體術語與遊戲王量詞/用語差異（對象、隻、裡側）
+    if (out.includes('物件')) out = out.replace(/物件/g, '對象');
+    if (out.includes('里側')) out = out.replace(/里側/g, '裡側');
+    if (out.includes('只')) {
+      out = out
+        .replace(/([0-9０-９一二三四五六七八九十兩两])只(?![要能是限])/g, '$1隻')
+        .replace(/([那這此每])只(?![要能有在是限])/g, '$1隻');
     }
 
     if (useMemo) {
@@ -1197,7 +1206,9 @@
       case 'hopt_card_act':
         return { kind: 'hopt', css: 'is-hopt', label: isTw ? '卡名1回合1張' : '卡名1回合1张', short: isTw ? '卡名1張' : '卡名1张' };
       case 'hopt_multi':
-        return { kind: 'hopt_multi', css: 'is-hopt', label: isTw ? `卡名1回合最多${extraArg || 2}次` : `卡名1回合最多${extraArg || 2}次`, short: isTw ? `卡名${extraArg || 2}次` : `卡名${extraArg || 2}次` };
+        return { kind: 'hopt_multi', css: 'is-hopt', label: isTw ? `卡名1回合最多${extraArg || 2}次` : `卡名1回合最多${extraArg || 2}次`, short: isTw ? `卡名${extraArg || 2}次` : `卡名${extraArg || 2}次`, maxUses: Number(extraArg || 2) };
+      case 'sopt_multi':
+        return { kind: 'sopt_multi', css: 'is-sopt', label: isTw ? `單卡1回合最多${extraArg || 2}次` : `单卡1回合最多${extraArg || 2}次`, short: isTw ? `單卡${extraArg || 2}次` : `单卡${extraArg || 2}次`, maxUses: Number(extraArg || 2) };
       case 'hopt_shared':
         return {
           kind: 'hopt_shared',
@@ -1230,8 +1241,13 @@
     if (/(?:这个卡名|此卡名|「[^」]+」)的这个效果(?:在)?决斗中只能(?:使用|发动|适用)[1１一]次/.test(cnBody)) {
       return { kind: 'dopt', extra: '' };
     }
-    if (/(?:这个卡名|此卡名|「[^」]+」)的这个效果(?:在)?[1１一]回合只能(?:使用|发动|适用)[1１一]次/.test(cnBody)) {
+    if (/(?:这个卡名|此卡名|「[^」]+」)的这个效果(?:在)?[1１一]回合只能(?:使用|发动|适用)[1１一]次/.test(cnBody) ||
+      /(?:这个方法的)?「[^」]+」的特殊召唤[1１一]回合只能有[1１一]次/.test(cnBody)) {
       return { kind: 'hopt', extra: '' };
+    }
+    const mSoptMulti = cnBody.match(/这个效果[1１一]回合(?:可以|能)?(?:使用|发动)最多([2２3３])次/);
+    if (mSoptMulti) {
+      return { kind: 'sopt_multi', extra: mSoptMulti[1].replace('２', '2').replace('３', '3') };
     }
     if (/(?:这个卡名|此卡名|「[^」]+」)[^）)]*以下效果[1１一]回合各能(?:选择|使用|发动|适用)[1１一]次/.test(cnBody)) {
       return { kind: 'bullet_hopt', extra: '' };
@@ -1263,7 +1279,7 @@
     const type = cardObj && cardObj.data ? Number(cardObj.data.type || 0) : 0;
     const isNormalMonster = (type & TYPE_MONSTER) !== 0 && (type & TYPE_NORMAL) !== 0 && section === 'monster';
     const isSpellOrTrap = section === 'monster' && (type & (TYPE_SPELL | TYPE_TRAP)) !== 0;
-    const isExtraOrRitual = section === 'monster' && (type & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK | TYPE_RITUAL)) !== 0;
+    const isExtraOrRitual = section === 'monster' && (type & TYPE_MONSTER) !== 0 && (type & (TYPE_FUSION | TYPE_SYNCHRO | TYPE_XYZ | TYPE_LINK | TYPE_RITUAL)) !== 0;
     const staysOnFieldST = (type & (TYPE_CONTINUOUS | TYPE_EQUIP | TYPE_FIELD | TYPE_PENDULUM)) !== 0;
 
     const dispRaw = (overrideDispText || (cardObj
@@ -1346,18 +1362,25 @@
     const headerBannerRe = /(?:这个卡名|此卡名|「[^」]+」|自己对「[^」]+」)[^。]*(?:[1１一]回合[^。]*(?:使用|发动|發動|特殊召唤|特殊召喚|适用|適用|[1１一2２3３]次|[1１一2２]张)|决斗中[^。]*(?:使用|发动|适用|[1１一]次|[1１一]张))/;
     const preRuleNoteRe = /^(?:这张卡|此卡)(?:不能通常召唤|的效果发动的(?:回合|决斗)|不能作为|在规则上)|^规则上[，,]|^这个卡名在规则上/;
 
+    const hasNumberedClauses = cnLines.some(l => /^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\)|\d+\.)\s*[：:]?/.test(l));
+
     for (let i = 0; i < cnLines.length; i++) {
       const cnLine = cnLines[i];
       const dispLine = dispLines[i] || (lang === 'zh_tw' ? toTraditional(cnLine) : cnLine);
+      const hasLaterNumbered = hasNumberedClauses && cnLines.slice(i + 1).some(l => /^([①②③④⑤⑥⑦⑧⑨⑩]|\(\d+\)|\d+\.)\s*[：:]?/.test(l));
 
-      // 額外／儀式怪獸首行召喚素材條件
-      if (i === 0 && isExtraOrRitual && !/^([①-⑩]|\(\d+\)|\d+\.|●|•)/.test(cnLine) && !/^(?:这个卡名|此卡名|这张卡|此卡|自己对|规则上)/.test(cnLine)) {
+      // 額外／儀式怪獸首行召喚素材條件（單行舊式儀式怪獸若混含效果全文則不可整行吞入 summonReq）
+      if (i === 0 && isExtraOrRitual && cnLines.length > 1 && !/^([①-⑩]|\(\d+\)|\d+\.|●|•)/.test(cnLine) && !/^(?:这个卡名|此卡名|这张卡|此卡|自己对|规则上)/.test(cnLine)) {
         summonReq = dispLine;
         continue;
       }
 
-      // 子項目 ●
+      // 子項目 ●（若位於第一個編號條款 ① 之前，屬前置特召手續而非獨立 ① 條款，避免產生重複 ①）
       if (cnLine.startsWith('●') || cnLine.startsWith('•')) {
+        if (clauses.length === 0 && hasLaterNumbered) {
+          headerNotes.push(dispLine);
+          continue;
+        }
         const bCn = cnLine.replace(/^[●•]\s*/, '').trim();
         const bDisp = dispLine.replace(/^[●•]\s*/, '').trim();
         if (clauses.length === 0) {
@@ -1403,9 +1426,16 @@
       }
 
       // 進入編號條款前的卡名一回合一次自肅橫幅或召喚限制前置說明
-      if (clauses.length === 0 && headerBannerRe.test(cnLine)) {
-        optBanners.push(dispLine);
-        continue;
+      // 注意：舊版無 ①② 的單段效果卡（文末附帶卡名一回合一次）不可被吞進 optBanners！
+      if (clauses.length === 0 && (hasLaterNumbered || (i + 1 < cnLines.length && /^(?:这个卡名|此卡名|「[^」]+」|自己对「[^」]+」)/.test(cnLine) && !/才能发动/.test(cnLine)))) {
+        if (headerBannerRe.test(cnLine)) {
+          optBanners.push(dispLine);
+          continue;
+        }
+        if (hasLaterNumbered || preRuleNoteRe.test(cnLine)) {
+          headerNotes.push(dispLine);
+          continue;
+        }
       }
       if (clauses.length === 0 && preRuleNoteRe.test(cnLine) && cnLines.length > i + 1) {
         headerNotes.push(dispLine);
@@ -1425,7 +1455,7 @@
     const allSyms = clauses.map(c => c.symbol).filter(Boolean);
     clauses.forEach((cl, cIdx) => {
       const mentionsGyOrBanSelf = /(?:墓地|除外)[^。]*这张卡|这张卡[^。]*(?:在墓地|从墓地|送去墓地|被除外|除外的场合)/.test(cl.cnBody);
-      const isCardActClause = isSpellOrTrap && ((!staysOnFieldST && cIdx === 0 && !mentionsGyOrBanSelf) || /作为这张卡发动时的效果处理/.test(cl.cnBody));
+      const isCardActClause = isSpellOrTrap && ((!staysOnFieldST && cIdx === 0 && !mentionsGyOrBanSelf) || /作为这张卡的?发动时的效果处理/.test(cl.cnBody));
 
       let spec = cl.symbol ? clauseSpecBySym.get(cl.symbol) : null;
       if (!spec) {
@@ -1444,7 +1474,8 @@
           spec = inlineSpec;
         } else {
           const hasActWord = isCardActClause ||
-            /(?:才能|可以|时|场合|阶段|宣言)[^。]*发动|作为这张卡发动时的效果处理|从以下(?:效果)?选择[1１一2２兩两]个发动/.test(cl.cnBody) ||
+            /(?:才能|可以|时|场合|阶段|宣言)[^。]*发动|作为这张卡的?发动时的效果处理|从以下(?:效果)?选择[1１一2２兩两]个发动/.test(cl.cnBody) ||
+            /^反转[：:]|(?:战斗破坏|效果破坏|被破坏|送去墓地|召唤成功|反转召唤|特殊召唤|发动)时[，,]|从自己(?:卡组|墓地|手卡)(?:把|选择|选)|把自己场上[^。]*(?:送去墓地|解放|除外)|给与对方[^。]*伤害/.test(cl.cnBody) ||
             cl.bullets.some(b => /(?:才能|可以|时|场合|阶段|宣言)[^。]*发动/.test(b.cnBody));
           spec = { kind: hasActWord ? 'none' : 'passive', extra: '' };
         }
@@ -1455,6 +1486,7 @@
       cl.optCss = meta.css;
       cl.optLabel = meta.label;
       cl.optShort = meta.short;
+      cl.optMaxUses = meta.maxUses || (meta.kind === 'hopt' || meta.kind === 'hopt_shared' || meta.kind === 'dopt' ? 1 : 0);
       cl.sharedSymbols = spec.kind === 'hopt_shared' ? spec.extra : '';
 
       // 解析每個 ● 子選項的獨立 OPT 標籤（如斯奎茲「這個卡名的以下效果1回合各能選擇1次」或一擲乾坤 ●3「自己·對方回合1次」）
@@ -3707,6 +3739,9 @@
         targetPool.splice(idx, 1);
       }
     }
+    if (Number(state.deck.coverCardId || 0) === Number(cardId) && !deckContainsCardId(state.deck, cardId)) {
+      state.deck.coverCardId = 0;
+    }
     renderDeckDrawer();
     updateDeckCounter();
     saveDeckToStorage();
@@ -5568,6 +5603,7 @@
       state.deck.main = [];
       state.deck.extra = [];
       state.deck.side = [];
+      state.deck.coverCardId = 0;
 
       const loadCardById = async (id) => {
         if (state.allCards.has(id)) {

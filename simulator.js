@@ -168,12 +168,22 @@
     return isTw() ? card.zh_tw.name : card.zh_cn.name;
   }
 
-  function getCardPrimaryImg(cardId) {
+  function resolveSimArtId(cardId) {
     const app = getApp();
+    return (app && typeof app.getDeckArtId === 'function')
+      ? app.getDeckArtId(cardId, app.state && app.state.deck)
+      : Number(cardId || 0);
+  }
+
+  function getCardPrimaryImg(cardId, tier = 'thumb') {
+    const app = getApp();
+    const resolvedId = resolveSimArtId(cardId);
     if (app && typeof app.getCardImageUrls === 'function') {
-      return app.getCardImageUrls(cardId)[0];
+      return app.getCardImageUrls(resolvedId, tier)[0];
     }
-    return `https://cdn.233.momobako.com/ygopro/pics/${cardId}.jpg`;
+    return tier === 'full'
+      ? `https://cdn.233.momobako.com/ygoimg/jp/${resolvedId}.webp`
+      : `https://cdn.233.momobako.com/ygoimg/jp/${resolvedId}.webp!half`;
   }
 
   function getCardTypeFlags(inst) {
@@ -3244,7 +3254,7 @@
               innerHtml = `
                 <div class="sim-card" style="pointer-events:none;">
                   <div class="sim-card-inner">
-                    <img class="sim-card-img" src="${getCardPrimaryImg(topInst.cardId)}" alt="${esc(getInstCardName(topInst))}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${topInst.cardId})">
+                    <img class="sim-card-img" src="${getCardPrimaryImg(topInst.cardId)}" alt="${esc(getInstCardName(topInst))}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(topInst.cardId)})">
                   </div>
                 </div>
               `;
@@ -3357,7 +3367,7 @@
       faceHtml = `<div class="sim-card-back"></div>`;
     } else {
       faceHtml = `
-        <img class="sim-card-img" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${inst.cardId})">
+        <img class="sim-card-img" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(inst.cardId)})">
       `;
     }
 
@@ -4349,7 +4359,7 @@
 
     panel.innerHTML = `
       <div class="sim-detail-top">
-        <img class="sim-detail-thumb" id="simDetailImg" src="${getCardPrimaryImg(card.id)}" alt="${esc(langObj.name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${card.id})">
+        <img class="sim-detail-thumb" id="simDetailImg" src="${getCardPrimaryImg(card.id, 'full')}" data-img-tier="full" alt="${esc(langObj.name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(card.id)})">
         <div class="sim-detail-meta">
           <div class="sim-detail-name">${esc(langObj.name)}</div>
           <div class="sim-detail-sub">${esc(langObj.typesStr || '')}</div>
@@ -4764,7 +4774,7 @@
           return `
             <div class="sim-zone-card-tile ${isPicked ? 'is-picked' : ''} ${isSummonable ? 'is-summonable' : ''}" data-tile-id="${id}">
               <div class="sim-zone-card-thumb-wrap" data-pick-id="${id}" title="${t('點擊卡圖可勾選批次操作並查看效果', '点击卡图可勾选批次操作并查看效果')}">
-                <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${inst.cardId})">
+                <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(inst.cardId)})">
                 ${cornerBadge}
               </div>
               <div class="sim-zone-card-name" title="${esc(name)}">${esc(name)}</div>
@@ -5026,7 +5036,7 @@
       return `
         <div class="sim-zone-card-tile ${pickedIdx !== -1 ? 'is-picked' : ''}" data-ch-key="${item.key}" style="cursor:pointer;">
           <div class="sim-zone-card-thumb-wrap">
-            <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(item.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${item.cardId})">
+            <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(item.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(item.cardId)})">
             ${pickedIdx !== -1 ? `<span class="sim-card-tag sim-tag-overlay" style="top:4px;right:4px;">#${pickedIdx + 1}</span>` : ''}
           </div>
           <div class="sim-zone-card-name">${esc(name)}</div>
@@ -5278,7 +5288,7 @@
           return `
             <div class="sim-zone-card-tile">
               <div class="sim-zone-card-thumb-wrap" data-ex-inspect="${id}">
-                <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${inst.cardId})">
+                <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(inst.cardId)})">
                 <span class="sim-card-tag sim-tag-overlay" style="top:4px;left:4px;">${t('頂', '顶')} ${idx + 1}</span>
                 ${typeBadge}
               </div>
@@ -5499,7 +5509,7 @@
           const name = getInstCardName(mat);
           const thumbHtml = mat.isToken || !mat.cardId
             ? `<div class="sim-token-face" style="height:100%;"><div class="sim-token-badge">TOKEN</div></div>`
-            : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(mat.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${mat.cardId})">`;
+            : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(mat.cardId)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(mat.cardId)})">`;
           return `
             <div class="sim-zone-card-tile">
               <div class="sim-zone-card-thumb-wrap" data-ov-inspect="${matId}" style="cursor:pointer;" title="${t('點擊查看完整卡片效果', '点击查看完整卡片效果')}">
@@ -5994,7 +6004,7 @@
             ? `<div class="sim-token-face" style="height:100%;"><div class="sim-token-badge">TOKEN</div></div>`
             : ((occInst.position === 'facedown_def' || occInst.position === 'facedown_st')
               ? `<div class="sim-card-back"></div>`
-              : `<img class="sim-md-slot-occ-img" src="${getCardPrimaryImg(occInst.cardId)}" alt="${esc(occName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${occInst.cardId})">`);
+              : `<img class="sim-md-slot-occ-img" src="${getCardPrimaryImg(occInst.cardId)}" alt="${esc(occName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(occInst.cardId)})">`);
           inner = `
             <div class="sim-md-slot-occ ${isFreeing ? 'is-freeing' : ''}">
               ${thumb}
@@ -6063,7 +6073,7 @@
     const stats = getCardAtkDefLabels(inst, tokenPayload);
     const faceHtml = tokenPayload || (inst && inst.isToken)
       ? `<div class="sim-token-face" style="width:100%;height:100%;"><div class="sim-token-badge">TOKEN</div><div class="sim-token-stats">${esc(stats.atk)}/${esc(stats.def)}</div></div>`
-      : `<img class="sim-md-pos-img" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(cardName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${inst.cardId})">`;
+      : `<img class="sim-md-pos-img" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(cardName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(inst.cardId)})">`;
 
     const fdCardHtml = allowFaceDownDef ? `
       <button type="button" class="sim-md-pos-card-btn" data-md-pick-pos="facedown_def">
@@ -6508,7 +6518,7 @@
           const badge = getMaterialCandidateBadge(c);
           const thumb = c.isToken
             ? `<div class="sim-token-face" style="height:100%;"><div class="sim-token-badge">TOKEN</div><div class="sim-token-stats">${esc(c.tokenData.atk)}/${esc(c.tokenData.def)}</div></div>`
-            : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(c.cardId)}" alt="${esc(cName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${c.cardId})">`;
+            : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(c.cardId)}" alt="${esc(cName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(c.cardId)})">`;
           return `
             <div class="sim-zone-card-tile ${pickIdx !== -1 ? 'is-picked' : ''}" data-mat-pick="${id}" style="cursor:pointer;">
               <div class="sim-zone-card-thumb-wrap">
@@ -6539,7 +6549,7 @@
       </div>
 
       <div class="sim-guide-hero">
-        <img class="sim-guide-hero-thumb" src="${getCardPrimaryImg(targetInst.cardId)}" alt="${esc(targetName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${targetInst.cardId})">
+        <img class="sim-guide-hero-thumb" src="${getCardPrimaryImg(targetInst.cardId)}" alt="${esc(targetName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(targetInst.cardId)})">
         <div class="sim-guide-hero-info">
           <div class="sim-guide-req-line">${esc(parsed.summonReq || t('請選擇召喚所需素材卡片', '请选择召唤所需素材卡片'))}</div>
           <div class="sim-guide-progress-row">
@@ -7154,7 +7164,7 @@
               return `
                 <div class="sim-zone-card-tile sim-guide-pick-tile ${isRecent ? 'is-summonable' : ''}" data-gself-ov="${hid}">
                   <div class="sim-zone-card-thumb-wrap">
-                    <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(hc.cardId)}" alt="${esc(hName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${hc.cardId})">
+                    <img class="sim-zone-card-thumb" src="${getCardPrimaryImg(hc.cardId)}" alt="${esc(hName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(hc.cardId)})">
                     <span class="sim-card-tag sim-tag-mat-meta" style="bottom:4px;left:4px;">${esc(getMaterialCandidateBadge(hc))}</span>
                   </div>
                   <div class="sim-zone-card-name">${esc(hName)}</div>
@@ -7223,7 +7233,7 @@
               const badge = curZone === 'field_all' ? getMaterialCandidateBadge(c) : '';
               const thumb = c.isToken
                 ? `<div class="sim-token-face" style="height:100%;"><div class="sim-token-badge">TOKEN</div><div class="sim-token-stats">${esc(c.tokenData.atk)}/${esc(c.tokenData.def)}</div></div>`
-                : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(c.cardId)}" alt="${esc(cName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${c.cardId})">`;
+                : `<img class="sim-zone-card-thumb" src="${getCardPrimaryImg(c.cardId)}" alt="${esc(cName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(c.cardId)})">`;
               return `
                 <div class="sim-zone-card-tile sim-guide-pick-tile" data-gpick-id="${cid}" title="${t('點擊選取此卡', '点击选取此卡')}">
                   <div class="sim-zone-card-thumb-wrap">
@@ -7284,7 +7294,7 @@
     box.innerHTML = `
       <div class="sim-modal-header">
         <div class="sim-modal-title sim-guide-header-title">
-          <img class="sim-guide-mini-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(cardName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${inst.cardId})">
+          <img class="sim-guide-mini-thumb" src="${getCardPrimaryImg(inst.cardId)}" alt="${esc(cardName)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveSimArtId(inst.cardId)})">
           <span>${esc(cardName)} - ${t('效果發動引導', '效果发动引导')}</span>
           ${reasonBadge}
           ${negatedWarn}

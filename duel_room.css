@@ -751,3 +751,65 @@
     font-size: 1.05rem;
   }
 }
+
+
+/* ================= 房間賽制選擇列（BO1 / BO3） ================= */
+.droom-format-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.droom-format-lbl {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #94a3b8;
+  letter-spacing: 0.04em;
+}
+
+.droom-format-pills {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.droom-fmt-btn {
+  padding: 0.36rem 0.72rem;
+  border-radius: 8px;
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(30, 41, 59, 0.85);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.droom-fmt-btn.is-active {
+  border-color: rgba(250, 204, 21, 0.85);
+  background: linear-gradient(135deg, rgba(202, 138, 4, 0.36), rgba(30, 41, 59, 0.95));
+  color: #fef08a;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.22);
+}
+
+.droom-fmt-readonly {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #e2e8f0;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(30, 41, 59, 0.85);
+}
+
+.droom-fmt-readonly.is-bo3 {
+  border-color: rgba(250, 204, 21, 0.7);
+  color: #fde68a;
+  background: rgba(161, 98, 7, 0.28);
+}

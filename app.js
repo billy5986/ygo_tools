@@ -769,14 +769,14 @@
     viewMode: 'grid', // 'grid' | 'list'
     sideSwapMode: false,
     decks: [
-      { id: 'deck_1', name: '預設牌組', coverCardId: 0, main: [], extra: [], side: [] }
+      { id: 'deck_1', name: '預設牌組', coverCardId: 0, altArts: {}, main: [], extra: [], side: [] }
     ],
     activeDeckId: 'deck_1',
     get deck() {
       let d = this.decks.find(x => x.id === this.activeDeckId);
       if (!d) {
         if (!this.decks || this.decks.length === 0) {
-          d = { id: 'deck_1', name: '預設牌組', coverCardId: 0, main: [], extra: [], side: [] };
+          d = { id: 'deck_1', name: '預設牌組', coverCardId: 0, altArts: {}, main: [], extra: [], side: [] };
           this.decks = [d];
         } else {
           d = this.decks[0];
@@ -785,6 +785,7 @@
       }
       if (!d.side) d.side = [];
       if (d.coverCardId === undefined) d.coverCardId = 0;
+      if (!d.altArts || typeof d.altArts !== 'object') d.altArts = {};
       return d;
     },
     activeFilters: {
@@ -1043,36 +1044,280 @@
 
   // ================= 6. 卡片圖片 CDN 與多層備援載入器 =================
   const PRE_RELEASE_ID_MIN = 100000000;
+  // 快取每張卡已驗證成功載入的圖床網址，並記錄已失敗網址避免重複請求或備援迴圈
+  const resolvedImgUrlCache = new Map();
+  const failedImgUrls = new Set();
+  // 快取每張卡可用的官方異圖編號清單（canonicalId -> number[]），同步落盤至 localStorage 加速二次檢視
+  const altArtListCache = new Map();
+  const altArtPendingFetches = new Map();
+  const ALT_ART_STORAGE_KEY = 'ygo_alt_art_catalog_v1';
+  try {
+    const rawAltCache = localStorage.getItem(ALT_ART_STORAGE_KEY);
+    if (rawAltCache) {
+      const parsedAlt = JSON.parse(rawAltCache);
+      if (parsedAlt && typeof parsedAlt === 'object') {
+        for (const [k, arr] of Object.entries(parsedAlt)) {
+          if (Array.isArray(arr) && arr.length > 0) {
+            altArtListCache.set(Number(k), arr.map(Number).filter(n => n > 0));
+          }
+        }
+      }
+    }
+  } catch (e) { }
+
+  function persistAltArtCatalogCache() {
+    try {
+      const obj = {};
+      let cnt = 0;
+      for (const [k, arr] of altArtListCache.entries()) {
+        if (arr && arr.length > 0) {
+          obj[String(k)] = arr;
+          cnt++;
+          if (cnt >= 400) break;
+        }
+      }
+      localStorage.setItem(ALT_ART_STORAGE_KEY, JSON.stringify(obj));
+    } catch (e) { }
+  }
+
+  function sanitizeAltArtsMap(rawMap) {
+    const out = {};
+    if (!rawMap || typeof rawMap !== 'object') return out;
+    for (const [k, v] of Object.entries(rawMap)) {
+      const ck = Number(k);
+      const av = Number(v);
+      if (ck > 0 && av > 0 && av !== ck) {
+        out[String(ck)] = av;
+      }
+    }
+    return out;
+  }
+
+  function getDeckArtId(cardId, deckObj = null) {
+    const numId = Number(cardId || 0);
+    if (!numId) return 0;
+    const d = deckObj || state.deck;
+    if (d && d.altArts && typeof d.altArts === 'object') {
+      const picked = Number(d.altArts[String(numId)] || 0);
+      if (picked > 0) return picked;
+    }
+    return numId;
+  }
+
+  function setDeckCardArt(cardId, artId, deckId = null) {
+    const numId = Number(cardId || 0);
+    const numArt = Number(artId || 0);
+    if (!numId) return;
+    const d = deckId ? state.decks.find(x => x.id === deckId) : state.deck;
+    if (!d) return;
+    if (!d.altArts || typeof d.altArts !== 'object') d.altArts = {};
+    if (!numArt || numArt === numId) {
+      delete d.altArts[String(numId)];
+    } else {
+      d.altArts[String(numId)] = numArt;
+    }
+    saveDeckToStorage();
+    if (d.id === state.activeDeckId) {
+      renderDeckDrawer();
+      if (state.selectedCard && Number(state.selectedCard.id) === numId) {
+        renderCardInspector(state.selectedCard);
+      }
+      if (modalActiveCard && Number(modalActiveCard.id) === numId) {
+        const modal = document.getElementById('cardDetailModal');
+        if (modal && modal.classList.contains('open')) {
+          renderCardDetailModalContent(modalActiveCard);
+        }
+      }
+    }
+    const isTw = state.currentLang === 'zh_tw';
+    const isOrig = !numArt || numArt === numId;
+    showToast(isTw
+      ? `已為「${d.name}」切換為${isOrig ? '原圖' : '異圖'}`
+      : `已为「${d.name}」切换为${isOrig ? '原图' : '异图'}`);
+  }
+
+  async function fetchCardAltArtIds(cardOrId) {
+    const card = (cardOrId && typeof cardOrId === 'object') ? cardOrId : state.allCards.get(Number(cardOrId));
+    const numId = card ? Number(card.id) : Number(cardOrId || 0);
+    if (!numId || isPreReleaseCardId(numId)) return numId ? [numId] : [];
+    if (altArtListCache.has(numId)) return altArtListCache.get(numId);
+    if (altArtPendingFetches.has(numId)) return altArtPendingFetches.get(numId);
+
+    const promise = (async () => {
+      const seen = new Set([numId]);
+      const result = [numId];
+      const collectFromData = (data) => {
+        if (!data || !Array.isArray(data.data) || data.data.length === 0) return;
+        const imgs = data.data[0].card_images;
+        if (!Array.isArray(imgs)) return;
+        for (const item of imgs) {
+          const aid = Number(item && item.id);
+          if (aid > 0 && !seen.has(aid)) {
+            seen.add(aid);
+            result.push(aid);
+          }
+        }
+      };
+      try {
+        const enName = card && card.en_name ? String(card.en_name).trim() : '';
+        let fetched = false;
+        if (enName) {
+          const r1 = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?name=${encodeURIComponent(enName)}`);
+          if (r1.ok) {
+            collectFromData(await r1.json());
+            fetched = true;
+          }
+        }
+        if (!fetched) {
+          const r2 = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${numId}`);
+          if (r2.ok) {
+            collectFromData(await r2.json());
+          }
+        }
+      } catch (e) { }
+      altArtListCache.set(numId, result);
+      persistAltArtCatalogCache();
+      altArtPendingFetches.delete(numId);
+      return result;
+    })();
+    altArtPendingFetches.set(numId, promise);
+    return promise;
+  }
+
+  function mountAltArtPicker(containerEl, card) {
+    if (!containerEl || !card) return;
+    const cid = Number(card.id);
+    if (!cid || isPreReleaseCardId(cid)) {
+      containerEl.innerHTML = '';
+      return;
+    }
+    const renderStrip = (artIds) => {
+      if (!containerEl.isConnected) return;
+      if (containerEl.dataset.forCardId !== String(cid)) return;
+      if (!Array.isArray(artIds) || artIds.length <= 1) {
+        containerEl.innerHTML = '';
+        return;
+      }
+      const isTw = state.currentLang === 'zh_tw';
+      const activeDeck = state.deck;
+      const curArtId = getDeckArtId(cid, activeDeck);
+      const isUsingAlt = curArtId !== cid;
+      containerEl.innerHTML = `
+        <div class="alt-art-picker-section">
+          <div class="alt-art-picker-header">
+            <span class="alt-art-picker-title">🎨 ${isTw ? '此牌組卡圖' : '此卡组卡图'} · <strong>${escapeHtml(activeDeck.name)}</strong></span>
+            <span class="alt-art-status-badge ${isUsingAlt ? 'is-alt' : ''}">${isUsingAlt ? (isTw ? '已套用異圖' : '已套用异图') : (isTw ? '原圖' : '原图')} (${artIds.length}${isTw ? '款' : '款'})</span>
+          </div>
+          <div class="alt-art-thumb-row">
+            ${artIds.map((aid, idx) => {
+        const isSel = aid === curArtId;
+        const lbl = idx === 0 ? (isTw ? '原圖' : '原图') : (isTw ? `異圖 ${idx}` : `异图 ${idx}`);
+        const url = getCardImageUrls(aid, 'thumb')[0];
+        return `
+                <button type="button" class="alt-art-thumb-btn ${isSel ? 'is-selected' : ''}" data-alt-art-id="${aid}" title="${lbl} (ID: ${aid})">
+                  <div class="alt-art-thumb-frame">
+                    <img src="${url}" data-try-index="0" loading="lazy" decoding="async" alt="${lbl}" onerror="window.handleImageError(this, ${aid})">
+                    ${isSel ? `<span class="alt-art-cur-pill">${isTw ? '使用中' : '使用中'}</span>` : ''}
+                  </div>
+                  <span class="alt-art-lbl">${lbl}</span>
+                </button>
+              `;
+      }).join('')}
+          </div>
+        </div>
+      `;
+      containerEl.querySelectorAll('[data-alt-art-id]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const picked = Number(btn.dataset.altArtId || cid);
+          setDeckCardArt(cid, picked);
+        });
+      });
+    };
+
+    containerEl.dataset.forCardId = String(cid);
+    if (altArtListCache.has(cid)) {
+      renderStrip(altArtListCache.get(cid));
+    } else {
+      fetchCardAltArtIds(card).then(renderStrip);
+    }
+  }
 
   function isPreReleaseCardId(id) {
     return Number(id) >= PRE_RELEASE_ID_MIN;
   }
 
-  function getCardImageUrls(id) {
-    const numId = Number(id);
-    // 9 位數先行卡 (100xxxxxx)：優先使用百鴿/Moecube 先行卡專用圖床，避免抓到 233 主圖床舊卡包回收撞號的錯圖
+  function getRawCardImageUrls(numId, mode) {
+    // 9 位數先行卡 (100xxxxxx)：優先百鴿先行卡圖床，再退回日文/英文圖床，避免抓到舊卡包撞號錯圖
     if (isPreReleaseCardId(numId)) {
       return [
         `https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/pics/${numId}.jpg`,
+        `https://cdn.233.momobako.com/ygoimg/jp/${numId}.webp!half`,
+        `https://images.ygoprodeck.com/images/cards_small/${numId}.jpg`,
         `https://images.ygoprodeck.com/images/cards/${numId}.jpg`
       ];
     }
+    if (mode === 'full') {
+      // 大圖檢視 / Lightbox：日文 OCG 高畫質 WebP 優先，找不到再自動退回英文 TCG 原圖
+      return [
+        `https://cdn.233.momobako.com/ygoimg/jp/${numId}.webp`,
+        `https://images.ygoprodeck.com/images/cards/${numId}.jpg`,
+        `https://images.ygoprodeck.com/images/cards_small/${numId}.jpg`,
+        `https://cdn.233.momobako.com/ygopro/pics/${numId}.jpg`,
+        `https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/pics/${numId}.jpg`
+      ];
+    }
+    // 縮圖清單 / 組牌抽屜 / 檢索網格 / 對戰盤面：日文 OCG 輕量 WebP (~12KB) 優先，找不到再自動退回英文 TCG 縮圖
     return [
-      `https://cdn.233.momobako.com/ygopro/pics/${numId}.jpg`,
+      `https://cdn.233.momobako.com/ygoimg/jp/${numId}.webp!half`,
+      `https://images.ygoprodeck.com/images/cards_small/${numId}.jpg`,
       `https://images.ygoprodeck.com/images/cards/${numId}.jpg`,
-      `https://storage.googleapis.com/ygoprodeck/pics/${numId}.jpg`,
+      `https://cdn.233.momobako.com/ygopro/pics/${numId}.jpg!half`,
       `https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/pics/${numId}.jpg`
     ];
   }
 
+  function getCardImageUrls(id, tier = 'thumb') {
+    const numId = Number(id);
+    const mode = tier === 'full' ? 'full' : 'thumb';
+    const rawList = getRawCardImageUrls(numId, mode);
+    const cacheKey = `${mode}:${numId}`;
+    const cachedUrl = resolvedImgUrlCache.get(cacheKey);
+    const ordered = (cachedUrl && !failedImgUrls.has(cachedUrl) && rawList.includes(cachedUrl))
+      ? [cachedUrl, ...rawList.filter(u => u !== cachedUrl)]
+      : rawList;
+    const alive = ordered.filter(u => !failedImgUrls.has(u));
+    return alive.length > 0 ? alive : ordered;
+  }
+
   function handleImageError(imgEl, cardOrId) {
+    if (!imgEl) return;
     const cardId = (cardOrId && typeof cardOrId === 'object') ? cardOrId.id : Number(cardOrId);
     const card = (cardOrId && typeof cardOrId === 'object') ? cardOrId : state.allCards.get(cardId);
-    const nextIdx = Number(imgEl.dataset.tryIndex || 0) + 1;
-    const urls = getCardImageUrls(cardId);
-    if (nextIdx < urls.length) {
-      imgEl.dataset.tryIndex = nextIdx;
-      imgEl.src = urls[nextIdx];
+    const tier = (imgEl.dataset && imgEl.dataset.imgTier === 'full') ? 'full' : 'thumb';
+    const cacheKey = `${tier}:${cardId}`;
+    const failedSrc = imgEl.getAttribute('src') || imgEl.src || '';
+    if (failedSrc) {
+      failedImgUrls.add(failedSrc);
+      if (resolvedImgUrlCache.get(cacheKey) === failedSrc) {
+        resolvedImgUrlCache.delete(cacheKey);
+      }
+    }
+    const triedSet = new Set((imgEl.dataset.triedUrls || '').split('|').filter(Boolean));
+    if (failedSrc) triedSet.add(failedSrc);
+
+    const rawUrls = getRawCardImageUrls(cardId, tier);
+    const nextUrl = rawUrls.find(u => !failedImgUrls.has(u) && !triedSet.has(u));
+    if (nextUrl) {
+      triedSet.add(nextUrl);
+      imgEl.dataset.triedUrls = Array.from(triedSet).join('|');
+      imgEl.dataset.tryIndex = String(triedSet.size);
+      imgEl.addEventListener('load', function onImgFallbackOk() {
+        if (imgEl.naturalWidth > 0 && !failedImgUrls.has(nextUrl)) {
+          resolvedImgUrlCache.set(cacheKey, nextUrl);
+        }
+      }, { once: true });
+      imgEl.src = nextUrl;
     } else {
       // 最終備援：自訂向量 SVG 卡背
       imgEl.style.display = 'none';
@@ -1092,6 +1337,39 @@
         parent.appendChild(fallback);
       }
     }
+  }
+
+  // 閒置時背景預熱目前使用中牌組的縮圖（不阻塞首屏檢索），讓點開「組牌抽屜」瞬間出圖
+  let deckPrewarmDone = false;
+  function prewarmActiveDeckImages() {
+    if (deckPrewarmDone || !state.deck) return;
+    deckPrewarmDone = true;
+    const seen = new Set();
+    const ids = [];
+    for (const pool of [state.deck.main, state.deck.extra, state.deck.side || []]) {
+      for (const item of (pool || [])) {
+        const cid = Number(item && item.id);
+        const aid = getDeckArtId(cid, state.deck);
+        if (aid > 0 && !seen.has(aid)) {
+          seen.add(aid);
+          ids.push(aid);
+        }
+      }
+    }
+    if (ids.length === 0) return;
+    const runBatch = (startIdx) => {
+      const end = Math.min(ids.length, startIdx + 8);
+      for (let i = startIdx; i < end; i++) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = getCardImageUrls(ids[i], 'thumb')[0];
+      }
+      if (end < ids.length) {
+        setTimeout(() => runBatch(end), 120);
+      }
+    };
+    const schedule = window.requestIdleCallback || ((fn) => setTimeout(fn, 650));
+    schedule(() => runBatch(0), { timeout: 1500 });
   }
 
   // ================= 7. 結構化效果文解析與關鍵字高亮引擎 =================
@@ -1213,7 +1491,7 @@
         return {
           kind: 'hopt_shared',
           css: 'is-shared',
-          label: isTw ? `卡名擇一${extraArg ? ` (${extraArg})` : ''}` : `卡名择一${extraArg ? ` (${extraArg})` : ''}`,
+          label: isTw ? '卡名擇一' : '卡名择一',
           short: isTw ? '卡名擇一' : '卡名择一'
         };
       case 'bullet_hopt':
@@ -1227,7 +1505,7 @@
       case 'chain_once':
         return { kind: 'chain_once', css: 'is-sopt', label: isTw ? '同一連鎖1次' : '同一连锁1次', short: isTw ? '同連鎖1次' : '同连锁1次' };
       case 'none_diff_name':
-        return { kind: 'none', css: 'is-none', label: isTw ? '無1回合1次 (禁選同名)' : '无1回合1次 (禁选同名)', short: isTw ? '無1回合1次' : '无1回合1次' };
+        return { kind: 'none', css: 'is-none', label: isTw ? '無1回合1次' : '无1回合1次', short: isTw ? '無1回合1次' : '无1回合1次' };
       case 'passive':
         return { kind: 'passive', css: 'is-passive', label: isTw ? '永續 / 規則' : '永续 / 规则', short: isTw ? '永續/規則' : '永续/规则' };
       case 'none':
@@ -2621,17 +2899,18 @@
       return;
     }
 
-    // 分批動態渲染：只繪製當前分批張數 (預設 48 張)，滑動至底部平滑追加
+    // 分批動態渲染：只繪製當前分批張數 (預設 48 張)，滑動至底部平滑追加；搜尋詞只計算一次
     const currentCount = state.renderedCount || state.pageSize || 48;
     const cardsToRender = state.currentResults.slice(0, currentCount);
+    const sharedSearchTokens = getSearchTokens(state.activeFilters.search);
 
     let cardsHtml = '';
     if (state.viewMode === 'list') {
       container.className = 'card-list';
-      cardsHtml = cardsToRender.map(card => renderListItemHtml(card)).join('');
+      cardsHtml = cardsToRender.map(card => renderListItemHtml(card, sharedSearchTokens)).join('');
     } else {
       container.className = 'card-grid';
-      cardsHtml = cardsToRender.map(card => renderGridItemHtml(card)).join('');
+      cardsHtml = cardsToRender.map(card => renderGridItemHtml(card, sharedSearchTokens)).join('');
     }
 
     if (currentCount < total) {
@@ -2664,7 +2943,7 @@
     }
   }
 
-  function renderGridItemHtml(card) {
+  function renderGridItemHtml(card, precomputedTokens) {
     const lang = state.currentLang;
     const name = lang === 'zh_tw' ? card.zh_tw.name : card.zh_cn.name;
     const frameClass = getCardFrameClass(card.data.type);
@@ -2672,7 +2951,7 @@
     const isSelected = state.selectedCard && state.selectedCard.id === card.id;
 
     // 搜尋詞動態高亮
-    const searchTokens = getSearchTokens(state.activeFilters.search);
+    const searchTokens = precomputedTokens || getSearchTokens(state.activeFilters.search);
     const highlightedName = highlightSearchTermsInHtml(escapeHtml(name), searchTokens);
 
     // 數值顯示
@@ -2716,15 +2995,15 @@
     `;
   }
 
-  function renderListItemHtml(card) {
+  function renderListItemHtml(card, precomputedTokens) {
     const lang = state.currentLang;
     const name = lang === 'zh_tw' ? card.zh_tw.name : card.zh_cn.name;
     const typesStr = lang === 'zh_tw' ? card.zh_tw.typesStr : card.zh_cn.typesStr;
     const isSelected = state.selectedCard && state.selectedCard.id === card.id;
-    const imgUrls = getCardImageUrls(card.id);
+    const imgUrls = getCardImageUrls(card.id, 'thumb');
 
     // 搜尋詞動態高亮
-    const searchTokens = getSearchTokens(state.activeFilters.search);
+    const searchTokens = precomputedTokens || getSearchTokens(state.activeFilters.search);
     const highlightedName = highlightSearchTermsInHtml(escapeHtml(name), searchTokens);
 
     return `
@@ -2849,7 +3128,8 @@
     const isLink = (card.data.type & TYPE_LINK) !== 0;
     const isXyz = (card.data.type & TYPE_XYZ) !== 0;
 
-    const imgUrls = getCardImageUrls(card.id);
+    const activeArtId = getDeckArtId(card.id, state.deck);
+    const imgUrls = getCardImageUrls(activeArtId, 'full');
 
     // 取得當前搜尋詞與同義詞，用於效果文與卡名標記
     const searchTokens = getSearchTokens(state.activeFilters.search);
@@ -2878,9 +3158,11 @@
       </div>
 
       <div class="inspector-card-art-box" id="inspectorCardArt" title="${lang === 'zh_tw' ? '點擊放大高畫質卡圖' : '点击放大高画质卡图'}">
-        <img class="inspector-img" src="${imgUrls[0]}" data-try-index="0" alt="${escapeHtml(name)}" onerror="window.handleImageError(this, ${card.id})">
+        <img class="inspector-img" src="${imgUrls[0]}" data-try-index="0" data-img-tier="full" decoding="async" alt="${escapeHtml(name)}" onerror="window.handleImageError(this, ${activeArtId})">
         <div class="zoom-hint-badge">🔍 ${lang === 'zh_tw' ? '點擊放大' : '点击放大'}</div>
       </div>
+
+      <div id="inspectorAltArtMount"></div>
 
       <div class="inspector-header">
         <div class="inspector-title-row">
@@ -3034,8 +3316,9 @@
 
     document.getElementById('inspectorCardArt').addEventListener('click', () => {
       const activeImg = document.querySelector('#inspectorCardArt .inspector-img');
-      const currentSrc = (activeImg && (activeImg.currentSrc || activeImg.src)) ? (activeImg.currentSrc || activeImg.src) : imgUrls[0];
-      openLightbox(currentSrc, name, card);
+      const curArtId = getDeckArtId(card.id, state.deck);
+      const currentSrc = (activeImg && (activeImg.currentSrc || activeImg.src)) ? (activeImg.currentSrc || activeImg.src) : getCardImageUrls(curArtId, 'full')[0];
+      openLightbox(currentSrc, name, curArtId);
     });
 
     document.getElementById('btnCopyName').addEventListener('click', () => {
@@ -3080,6 +3363,8 @@
     }
 
     bindPopoverItemEvents(card.id);
+
+    mountAltArtPicker(document.getElementById('inspectorAltArtMount'), card);
 
     document.getElementById('btnYgocdbLink').addEventListener('click', () => {
       window.open(`https://ygocdb.com/card/${card.id}`, '_blank');
@@ -3266,11 +3551,12 @@
           ${uniqueCards.map(u => {
         const nm = u.card ? (isTw ? u.card.zh_tw.name : u.card.zh_cn.name) : String(u.id);
         const isSel = u.id === activeCover;
-        const imgUrl = getCardImageUrls(u.id)[0];
+        const uArtId = getDeckArtId(u.id, d);
+        const imgUrl = getCardImageUrls(uArtId, 'thumb')[0];
         return `
               <button type="button" class="cover-picker-tile ${isSel ? 'is-active-cover' : ''}" data-pick-cover="${u.id}">
                 <div class="cover-picker-art">
-                  <img src="${imgUrl}" alt="${escapeHtml(nm)}" onerror="window.handleImageError(this, ${u.id})">
+                  <img src="${imgUrl}" alt="${escapeHtml(nm)}" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${uArtId})">
                   <span class="cover-picker-ztag">${escapeHtml(u.zoneLbl)}</span>
                   ${isSel ? `<span class="cover-picker-cur">${isTw ? '目前圖示' : '当前图示'}</span>` : ''}
                 </div>
@@ -3306,8 +3592,9 @@
         + d.extra.reduce((acc, c) => acc + c.count, 0)
         + (d.side || []).reduce((acc, c) => acc + c.count, 0);
       const covId = getDeckCoverCardId(d);
-      const covHtml = covId > 0
-        ? `<img class="popover-deck-cover-icon" src="${getCardImageUrls(covId)[0]}" alt="" onerror="window.handleImageError(this, ${covId})">`
+      const covArtId = covId > 0 ? getDeckArtId(covId, d) : 0;
+      const covHtml = covArtId > 0
+        ? `<img class="popover-deck-cover-icon" src="${getCardImageUrls(covArtId, 'thumb')[0]}" alt="" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${covArtId})">`
         : `<span class="popover-deck-cover-empty"></span>`;
       return `
         <button class="popover-deck-item ${isCurrent ? 'active' : ''}" data-deck-id="${d.id}" title="${isTw ? `加入至「${escapeHtml(d.name)}」` : `加入至「${escapeHtml(d.name)}」`}">
@@ -3379,6 +3666,16 @@
     select.value = state.activeDeckId;
   }
 
+  function refreshOpenCardViews() {
+    if (state.selectedCard) {
+      renderCardInspector(state.selectedCard);
+    }
+    if (modalActiveCard) {
+      const cm = document.getElementById('cardDetailModal');
+      if (cm && cm.classList.contains('open')) renderCardDetailModalContent(modalActiveCard);
+    }
+  }
+
   function switchDeck(deckId) {
     const target = state.decks.find(d => d.id === deckId);
     if (!target) return;
@@ -3386,7 +3683,7 @@
     saveDeckToStorage();
     renderDeckSelectOptions();
     renderDeckDrawer();
-    updateDeckCounter();
+    refreshOpenCardViews();
     showToast(state.currentLang === 'zh_tw' ? `已切換至「${target.name}」` : `已切换至「${target.name}」`);
   }
 
@@ -3434,6 +3731,7 @@
         id: 'deck_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
         name: finalName,
         coverCardId: 0,
+        altArts: {},
         main: [],
         extra: [],
         side: []
@@ -3444,6 +3742,7 @@
       renderDeckSelectOptions();
       renderDeckDrawer();
       updateDeckCounter();
+      refreshOpenCardViews();
       closeDeckNameModal();
       if (pendingAutoAddCardId) {
         const toAdd = pendingAutoAddCardId;
@@ -3459,6 +3758,7 @@
       state.deck.name = name;
       saveDeckToStorage();
       updateDeckCounter();
+      refreshOpenCardViews();
       closeDeckNameModal();
       showToast(isTw ? `已將牌組重新命名為「${name}」` : `已将牌组重新命名为「${name}」`);
     }
@@ -3479,8 +3779,833 @@
       renderDeckSelectOptions();
       renderDeckDrawer();
       updateDeckCounter();
+      refreshOpenCardViews();
       showToast(isTw ? `已刪除「${currentName}」` : `已删除「${currentName}」`);
     }
+  }
+
+  // ================= 複製牌組 & 一鍵自動排序 =================
+  function duplicateCurrentDeck() {
+    const isTw = state.currentLang === 'zh_tw';
+    const src = state.deck;
+    if (!src) return;
+    const base = String(src.name || (isTw ? '牌組' : '卡组')).replace(/\s*\(副本(?:\s*\d+)?\)\s*$/, '').trim();
+    const existingNames = new Set(state.decks.map(d => d.name));
+    let copyName = `${base} (副本)`;
+    let idx = 2;
+    while (existingNames.has(copyName)) {
+      copyName = `${base} (副本 ${idx++})`;
+    }
+    const clonePool = (arr) => (arr || []).map(item => ({
+      id: Number(item.id),
+      count: Number(item.count || 1),
+      card: item.card || state.allCards.get(Number(item.id)) || null
+    }));
+    const newDeck = {
+      id: 'deck_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      name: copyName,
+      coverCardId: Number(src.coverCardId || 0),
+      altArts: sanitizeAltArtsMap(src.altArts),
+      main: clonePool(src.main),
+      extra: clonePool(src.extra),
+      side: clonePool(src.side)
+    };
+    state.decks.push(newDeck);
+    state.activeDeckId = newDeck.id;
+    saveDeckToStorage();
+    renderDeckSelectOptions();
+    renderDeckDrawer();
+    updateDeckCounter();
+    refreshOpenCardViews();
+    showToast(isTw ? `已複製為新牌組「${copyName}」` : `已复制为新卡组「${copyName}」`);
+    return newDeck;
+  }
+
+  function getDeckCardSortTuple(item, poolType) {
+    const cid = Number(item.id || 0);
+    const card = item.card || state.allCards.get(cid);
+    const t = card && card.data ? Number(card.data.type || 0) : 0;
+    const lv = card && card.data ? Number(card.data.level || 0) : 0;
+    const atk = card && card.data ? Number(card.data.atk ?? -1) : -1;
+    const def = card && card.data ? Number(card.data.def ?? -1) : -1;
+
+    if (poolType === 'extra' || (card && card.data && card.data.isExtra)) {
+      // 使用 15~18 讓額外怪獸在副牌組中集中排在主牌怪獸 (11~14) 之後、魔陷 (21~33) 之前，不與魔陷交錯！
+      let exCat = 18;
+      if (t & TYPE_FUSION) exCat = 15;
+      else if (t & TYPE_SYNCHRO) exCat = 16;
+      else if (t & TYPE_XYZ) exCat = 17;
+      else if (t & TYPE_LINK) exCat = 18;
+      return [exCat, -lv, -atk, -def, cid];
+    }
+
+    // 主牌／副牌排序：通常怪 → 效果怪 → 儀式怪 → 靈擺怪 → 魔法（通常/速攻/永續/裝備/場地/儀式）→ 陷阱（通常/永續/反擊）
+    let cat = 99;
+    if (t & TYPE_MONSTER) {
+      if (t & TYPE_RITUAL) cat = 13;
+      else if (t & TYPE_PENDULUM) cat = 14;
+      else if ((t & TYPE_NORMAL) && !(t & TYPE_EFFECT)) cat = 11;
+      else cat = 12;
+      return [cat, -lv, -atk, -def, cid];
+    }
+    if (t & TYPE_SPELL) {
+      if (t & TYPE_QUICKPLAY) cat = 22;
+      else if (t & TYPE_CONTINUOUS) cat = 23;
+      else if (t & TYPE_EQUIP) cat = 24;
+      else if (t & TYPE_FIELD) cat = 25;
+      else if (t & TYPE_RITUAL) cat = 26;
+      else cat = 21;
+      return [cat, 0, 0, 0, cid];
+    }
+    if (t & TYPE_TRAP) {
+      if (t & TYPE_CONTINUOUS) cat = 32;
+      else if (t & TYPE_COUNTER) cat = 33;
+      else cat = 31;
+      return [cat, 0, 0, 0, cid];
+    }
+    return [cat, 0, 0, 0, cid];
+  }
+
+  function compareSortTuple(a, b) {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
+  }
+
+  function sortCurrentDeck() {
+    const isTw = state.currentLang === 'zh_tw';
+    const d = state.deck;
+    if (!d) return;
+    const sortPool = (arr, poolType) => {
+      if (!Array.isArray(arr) || arr.length <= 1) return;
+      arr.sort((x, y) => compareSortTuple(getDeckCardSortTuple(x, poolType), getDeckCardSortTuple(y, poolType)));
+    };
+    sortPool(d.main, 'main');
+    sortPool(d.extra, 'extra');
+    sortPool(d.side, 'side');
+    saveDeckToStorage();
+    renderDeckDrawer();
+    updateDeckCounter();
+    showToast(isTw ? `已自動排序「${d.name}」` : `已自动排序「${d.name}」`);
+  }
+
+  // ================= 一鍵分享牌組連結（?deck=... 含異圖與封面，並相容 ydke://） =================
+  function toUrlSafeBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  function fromUrlSafeBase64(b64) {
+    let norm = String(b64 || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    while (norm.length % 4 !== 0) norm += '=';
+    const bin = atob(norm);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function encodeDeckShareString(deckObj) {
+    const d = deckObj || state.deck;
+    const payload = {
+      v: 1,
+      n: String(d.name || '分享牌組').slice(0, 30),
+      c: Number(d.coverCardId || 0),
+      a: sanitizeAltArtsMap(d.altArts),
+      m: (d.main || []).map(i => [Number(i.id), Number(i.count || 1)]),
+      e: (d.extra || []).map(i => [Number(i.id), Number(i.count || 1)]),
+      s: (d.side || []).map(i => [Number(i.id), Number(i.count || 1)])
+    };
+    return toUrlSafeBase64(JSON.stringify(payload));
+  }
+
+  function decodeYdkeUrl(ydkeStr) {
+    const body = String(ydkeStr || '').trim().replace(/^ydke:\/\//i, '');
+    const parts = body.split('!');
+    if (parts.length < 3) return null;
+    const readPool = (b64) => {
+      if (!b64) return [];
+      const bin = atob(b64);
+      const counts = new Map();
+      for (let i = 0; i + 3 < bin.length; i += 4) {
+        const id = ((bin.charCodeAt(i)) | (bin.charCodeAt(i + 1) << 8) | (bin.charCodeAt(i + 2) << 16) | (bin.charCodeAt(i + 3) << 24)) >>> 0;
+        if (id > 0) counts.set(id, (counts.get(id) || 0) + 1);
+      }
+      return Array.from(counts.entries());
+    };
+    return {
+      v: 1,
+      n: state.currentLang === 'zh_tw' ? '匯入的 YDKe 牌組' : '导入的 YDKe 卡组',
+      c: 0,
+      a: {},
+      m: readPool(parts[0]),
+      e: readPool(parts[1]),
+      s: readPool(parts[2])
+    };
+  }
+
+  function decodeDeckShareString(rawInput) {
+    const txt = String(rawInput || '').trim();
+    if (!txt) return null;
+    if (/^ydke:\/\//i.test(txt)) {
+      try { return decodeYdkeUrl(txt); } catch (e) { return null; }
+    }
+    let token = txt;
+    try {
+      if (txt.includes('deck=')) {
+        const u = new URL(txt, window.location.href);
+        const param = u.searchParams.get('deck');
+        if (param) token = param;
+      }
+    } catch (e) {
+      const m = txt.match(/[?&]deck=([^&#\s]+)/);
+      if (m) token = decodeURIComponent(m[1]);
+    }
+    try {
+      const parsed = JSON.parse(fromUrlSafeBase64(token));
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.m)) return null;
+      return {
+        v: 1,
+        n: String(parsed.n || '分享牌組').slice(0, 30),
+        c: Number(parsed.c || 0),
+        a: sanitizeAltArtsMap(parsed.a),
+        m: (parsed.m || []).slice(0, 120).filter(p => Array.isArray(p) && Number(p[0]) > 0).map(p => [Number(p[0]), Math.min(3, Math.max(1, Math.floor(Number(p[1] || 1))))]),
+        e: (parsed.e || []).slice(0, 60).filter(p => Array.isArray(p) && Number(p[0]) > 0).map(p => [Number(p[0]), Math.min(3, Math.max(1, Math.floor(Number(p[1] || 1))))]),
+        s: (parsed.s || []).slice(0, 60).filter(p => Array.isArray(p) && Number(p[0]) > 0).map(p => [Number(p[0]), Math.min(3, Math.max(1, Math.floor(Number(p[1] || 1))))])
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildShareDeckUrl(deckObj) {
+    const code = encodeDeckShareString(deckObj);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return `${base}?deck=${code}`;
+  }
+
+  async function importSharedDeckObject(shared, mode = 'new') {
+    if (!shared) return false;
+    const isTw = state.currentLang === 'zh_tw';
+
+    // 解析不在本地主卡池內的 ID（特別是 ydke:// 內的異圖 Passcode 如 14558128、65741787），自動歸戶至標準卡號並保留異圖！
+    const allRawIds = new Set();
+    [...(shared.m || []), ...(shared.e || []), ...(shared.s || [])].forEach(([id]) => {
+      const n = Number(id);
+      if (n > 0) allRawIds.add(n);
+    });
+    const rawToCanonical = new Map();
+    const mergedAltArts = sanitizeAltArtsMap(shared.a);
+    const missingIds = [];
+    for (const id of allRawIds) {
+      if (state.allCards.has(id)) {
+        rawToCanonical.set(id, id);
+      } else {
+        let hitCanon = 0;
+        for (const [canonId, artArr] of altArtListCache.entries()) {
+          if (Array.isArray(artArr) && artArr.includes(id) && state.allCards.has(canonId)) {
+            hitCanon = canonId;
+            break;
+          }
+        }
+        if (hitCanon > 0) {
+          rawToCanonical.set(id, hitCanon);
+          if (id !== hitCanon && !mergedAltArts[String(hitCanon)]) mergedAltArts[String(hitCanon)] = id;
+        } else {
+          missingIds.push(id);
+        }
+      }
+    }
+
+    if (missingIds.length > 0) {
+      let enNameMap = null;
+      const lookupByEn = (enName) => {
+        if (!enName) return null;
+        if (!enNameMap) {
+          enNameMap = new Map();
+          for (const c of state.allCards.values()) {
+            if (c && c.en_name) enNameMap.set(String(c.en_name).trim().toLowerCase(), c);
+          }
+        }
+        return enNameMap.get(String(enName).trim().toLowerCase()) || null;
+      };
+      await Promise.all(missingIds.map(async (numId) => {
+        try {
+          const ygdResp = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${numId}`);
+          if (ygdResp.ok) {
+            const ygdData = await ygdResp.json();
+            const entry = ygdData && Array.isArray(ygdData.data) ? ygdData.data[0] : null;
+            if (entry) {
+              let canonCard = null;
+              if (Array.isArray(entry.card_images)) {
+                for (const ci of entry.card_images) {
+                  const cid = Number(ci && ci.id);
+                  if (cid > 0 && state.allCards.has(cid)) {
+                    canonCard = state.allCards.get(cid);
+                    break;
+                  }
+                }
+              }
+              if (!canonCard && entry.name) canonCard = lookupByEn(entry.name);
+              if (canonCard) {
+                rawToCanonical.set(numId, canonCard.id);
+                if (numId !== canonCard.id && !mergedAltArts[String(canonCard.id)]) {
+                  mergedAltArts[String(canonCard.id)] = numId;
+                }
+                return;
+              }
+            }
+          }
+        } catch (e) { }
+        try {
+          const resp = await fetch(`https://ygocdb.com/api/v0/card/${numId}`);
+          if (resp.ok) {
+            const card = normalizeCard(await resp.json());
+            if (card) {
+              state.allCards.set(card.id, card);
+              saveCardToDB(card);
+              rawToCanonical.set(numId, card.id);
+            }
+          }
+        } catch (e) { }
+      }));
+    }
+
+    const aggregatePairs = (pairs) => {
+      const map = new Map();
+      for (const [rawId, rawCnt] of (pairs || [])) {
+        const canonId = rawToCanonical.get(Number(rawId)) || Number(rawId);
+        const card = state.allCards.get(canonId);
+        if (!card) continue;
+        const addCnt = Math.min(3, Math.max(1, Math.floor(Number(rawCnt || 1))));
+        map.set(canonId, Math.min(3, (map.get(canonId) || 0) + addCnt));
+      }
+      return Array.from(map.entries()).map(([id, count]) => ({ id, count, card: state.allCards.get(id) }));
+    };
+
+    const hydratedMainRaw = aggregatePairs(shared.m);
+    const hydratedExtraRaw = aggregatePairs(shared.e);
+    const mainMap = new Map();
+    const extraMap = new Map();
+    for (const item of [...hydratedMainRaw, ...hydratedExtraRaw]) {
+      const target = (item.card && item.card.data && item.card.data.isExtra) ? extraMap : mainMap;
+      target.set(item.id, (target.get(item.id) || 0) + item.count);
+    }
+    const finalMain = Array.from(mainMap.entries()).map(([id, count]) => ({ id, count, card: state.allCards.get(id) }));
+    const finalExtra = Array.from(extraMap.entries()).map(([id, count]) => ({ id, count, card: state.allCards.get(id) }));
+    const finalSide = aggregatePairs(shared.s);
+    const finalCover = rawToCanonical.get(Number(shared.c || 0)) || Number(shared.c || 0);
+
+    if (mode === 'overwrite') {
+      state.deck.name = shared.n || state.deck.name;
+      state.deck.coverCardId = finalCover;
+      state.deck.altArts = sanitizeAltArtsMap(mergedAltArts);
+      state.deck.main = finalMain;
+      state.deck.extra = finalExtra;
+      state.deck.side = finalSide;
+    } else {
+      const existingNames = new Set(state.decks.map(d => d.name));
+      let finalName = shared.n || (isTw ? '分享牌組' : '分享卡组');
+      let suffix = 2;
+      while (existingNames.has(finalName)) {
+        finalName = `${shared.n || (isTw ? '分享牌組' : '分享卡组')} (${suffix++})`;
+      }
+      const newDeck = {
+        id: 'deck_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+        name: finalName,
+        coverCardId: finalCover,
+        altArts: sanitizeAltArtsMap(mergedAltArts),
+        main: finalMain,
+        extra: finalExtra,
+        side: finalSide
+      };
+      state.decks.push(newDeck);
+      state.activeDeckId = newDeck.id;
+    }
+    saveDeckToStorage();
+    renderDeckSelectOptions();
+    renderDeckDrawer();
+    updateDeckCounter();
+    refreshOpenCardViews();
+    closeDeckShareModal();
+    showToast(isTw ? `已匯入牌組「${state.deck.name}」！` : `已导入卡组「${state.deck.name}」！`);
+    return true;
+  }
+
+  let activeShareModalIncoming = null;
+
+  function closeDeckShareModal() {
+    activeShareModalIncoming = null;
+    const modal = document.getElementById('deckShareModal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  function openDeckShareModal(incomingShared = null) {
+    activeShareModalIncoming = incomingShared || null;
+    const modal = document.getElementById('deckShareModal');
+    const titleEl = document.getElementById('deckShareModalTitle');
+    const bodyEl = document.getElementById('deckShareModalBody');
+    if (!modal || !bodyEl) return;
+    const isTw = state.currentLang === 'zh_tw';
+
+    if (incomingShared) {
+      if (titleEl) titleEl.textContent = isTw ? '收到分享的牌組連結' : '收到分享的卡组链接';
+      const sumPairs = (arr) => (arr || []).reduce((s, x) => s + Number(x[1] || 0), 0);
+      const mCnt = sumPairs(incomingShared.m);
+      const eCnt = sumPairs(incomingShared.e);
+      const sCnt = sumPairs(incomingShared.s);
+      const altCnt = Object.keys(incomingShared.a || {}).length;
+      const covId = Number(incomingShared.c || (incomingShared.e[0] && incomingShared.e[0][0]) || (incomingShared.m[0] && incomingShared.m[0][0]) || 0);
+      const covArtId = (covId > 0 && incomingShared.a && incomingShared.a[String(covId)]) ? Number(incomingShared.a[String(covId)]) : covId;
+      const covImg = covArtId > 0 ? `<img src="${getCardImageUrls(covArtId, 'thumb')[0]}" alt="" onerror="window.handleImageError(this, ${covArtId})">` : '';
+
+      bodyEl.innerHTML = `
+        <div class="share-deck-section">
+          <div class="share-deck-summary-card">
+            <div class="share-deck-cover">${covImg}</div>
+            <div class="share-deck-meta">
+              <strong>${escapeHtml(incomingShared.n)}</strong>
+              <div class="share-deck-pills">
+                <span class="share-deck-pill">${isTw ? '主牌組' : '主卡组'} ${mCnt}</span>
+                <span class="share-deck-pill">${isTw ? '額外' : '额外'} ${eCnt}</span>
+                <span class="share-deck-pill">${isTw ? '副牌組' : '副卡组'} ${sCnt}</span>
+              </div>
+            </div>
+          </div>
+          <div class="share-import-actions">
+            <button type="button" class="action-btn" id="btnShareImportCancel">${isTw ? '取消' : '取消'}</button>
+            <button type="button" class="action-btn" id="btnShareImportOverwrite">${isTw ? `覆蓋「${escapeHtml(state.deck.name)}」` : `覆盖「${escapeHtml(state.deck.name)}」`}</button>
+            <button type="button" class="action-btn action-btn-primary" id="btnShareImportNew">➕ ${isTw ? '匯入為新牌組' : '导入为新卡组'}</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('btnShareImportCancel').addEventListener('click', closeDeckShareModal);
+      document.getElementById('btnShareImportOverwrite').addEventListener('click', () => importSharedDeckObject(incomingShared, 'overwrite'));
+      document.getElementById('btnShareImportNew').addEventListener('click', () => importSharedDeckObject(incomingShared, 'new'));
+      modal.classList.add('open');
+      return;
+    }
+
+    if (titleEl) titleEl.textContent = isTw ? '分享／匯入牌組連結' : '分享／导入卡组链接';
+    const d = state.deck;
+    const mCnt = (d.main || []).reduce((s, x) => s + Number(x.count || 0), 0);
+    const eCnt = (d.extra || []).reduce((s, x) => s + Number(x.count || 0), 0);
+    const sCnt = (d.side || []).reduce((s, x) => s + Number(x.count || 0), 0);
+    const altCnt = Object.keys(sanitizeAltArtsMap(d.altArts)).length;
+    const covId = getDeckCoverCardId(d);
+    const covArtId = covId > 0 ? getDeckArtId(covId, d) : 0;
+    const covImg = covArtId > 0 ? `<img src="${getCardImageUrls(covArtId, 'thumb')[0]}" alt="" onerror="window.handleImageError(this, ${covArtId})">` : '';
+    const shareUrl = buildShareDeckUrl(d);
+
+    bodyEl.innerHTML = `
+      <div class="share-deck-section">
+        <div class="share-deck-summary-card">
+          <div class="share-deck-cover">${covImg}</div>
+          <div class="share-deck-meta">
+            <strong>${escapeHtml(d.name)}</strong>
+            <div class="share-deck-pills">
+              <span class="share-deck-pill">${isTw ? '主牌組' : '主卡组'} ${mCnt}</span>
+              <span class="share-deck-pill">${isTw ? '額外' : '额外'} ${eCnt}</span>
+              <span class="share-deck-pill">${isTw ? '副牌組' : '副卡组'} ${sCnt}</span>
+            </div>
+          </div>
+        </div>
+
+        <label class="deck-modal-label">${isTw ? '專屬分享網址（對方打開即可一鍵匯入整副牌組）：' : '专属分享网址（对方打开即可一键导入整副卡组）：'}</label>
+        <div class="share-url-row">
+          <input type="text" class="share-url-input" id="deckShareUrlOutput" value="${escapeHtml(shareUrl)}" readonly>
+          <button type="button" class="action-btn action-btn-primary" id="btnCopyDeckShareUrl">📋 ${isTw ? '複製連結' : '复制链接'}</button>
+        </div>
+
+        <div class="share-divider"></div>
+
+        <label class="deck-modal-label" for="deckShareUrlImportInput">${isTw ? '或是貼上朋友分享的牌組連結（支援本站連結或 ydke://）：' : '或是贴上朋友分享的卡组链接（支持本站链接或 ydke://）：'}</label>
+        <div class="share-url-row">
+          <input type="text" class="share-url-input" id="deckShareUrlImportInput" placeholder="https://...?deck=... 或 ydke://...">
+          <button type="button" class="action-btn" id="btnParseDeckShareUrl">📥 ${isTw ? '解析匯入' : '解析导入'}</button>
+        </div>
+      </div>
+    `;
+
+    const outInp = document.getElementById('deckShareUrlOutput');
+    document.getElementById('btnCopyDeckShareUrl').addEventListener('click', () => {
+      if (outInp) outInp.select();
+      copyToClipboard(shareUrl, isTw ? '已複製牌組分享連結' : '已复制卡组分享链接');
+    });
+    document.getElementById('btnParseDeckShareUrl').addEventListener('click', () => {
+      const raw = (document.getElementById('deckShareUrlImportInput')?.value || '').trim();
+      const parsed = decodeDeckShareString(raw);
+      if (!parsed) {
+        showToast(isTw ? '無效的牌組分享連結或 ydke:// 格式' : '无效的卡组分享链接或 ydke:// 格式');
+        return;
+      }
+      openDeckShareModal(parsed);
+    });
+    modal.classList.add('open');
+  }
+
+  function checkUrlDeckShareInvite() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('deck');
+      if (!token) return;
+      const parsed = decodeDeckShareString(token);
+      if (parsed) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('deck');
+        window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        openDeckShareModal(parsed);
+      }
+    } catch (e) { }
+  }
+
+  // ================= 起手機率計算機（精準超幾何分佈 Hypergeometric DP） =================
+  let oddsCalcState = null;
+
+  function comb(n, k) {
+    if (k < 0 || k > n) return 0;
+    if (k === 0 || k === n) return 1;
+    const r = Math.min(k, n - k);
+    let res = 1;
+    for (let i = 1; i <= r; i++) {
+      res = (res * (n - r + i)) / i;
+    }
+    return res;
+  }
+
+  function matchesOddsCondition(val, cond) {
+    switch (cond) {
+      case 'ge1': return val >= 1;
+      case 'ge2': return val >= 2;
+      case 'ge3': return val >= 3;
+      case 'eq0': return val === 0;
+      case 'eq1': return val === 1;
+      case 'le1': return val <= 1;
+      default: return val >= 1;
+    }
+  }
+
+  function computeSingleCategoryOdds(N, drawN, K, cond) {
+    if (N <= 0 || drawN <= 0 || drawN > N || K < 0 || K > N) {
+      return { match: 0, p0: 1, p1: 0, p2p: 0 };
+    }
+    const denom = comb(N, drawN);
+    if (denom <= 0) return { match: 0, p0: 1, p1: 0, p2p: 0 };
+    const maxDraw = Math.min(drawN, K);
+    let matchSum = 0;
+    let p0 = 0;
+    let p1 = 0;
+    let p2p = 0;
+    for (let x = 0; x <= maxDraw; x++) {
+      const ways = comb(K, x) * comb(N - K, drawN - x);
+      const p = ways / denom;
+      if (x === 0) p0 = p;
+      else if (x === 1) p1 = p;
+      else p2p += p;
+      if (matchesOddsCondition(x, cond)) matchSum += p;
+    }
+    return {
+      match: Math.max(0, Math.min(1, matchSum)),
+      p0: Math.max(0, Math.min(1, p0)),
+      p1: Math.max(0, Math.min(1, p1)),
+      p2p: Math.max(0, Math.min(1, p2p))
+    };
+  }
+
+  function computeJointComboOdds(N, drawN, categories) {
+    const sumK = categories.reduce((s, c) => s + Math.max(0, Number(c.count || 0)), 0);
+    if (N <= 0 || drawN <= 0 || drawN > N) return { valid: false, reason: 'invalid_n', prob: 0 };
+    if (sumK > N) return { valid: false, reason: 'sum_exceeds_n', sumK, prob: 0 };
+    const denom = comb(N, drawN);
+    if (denom <= 0) return { valid: false, reason: 'invalid_n', prob: 0 };
+
+    // 精準多變量超幾何動態規劃：dp[usedDraws] = 符合前 i 組條件的組合數總和
+    let dp = new Float64Array(drawN + 1);
+    dp[0] = 1;
+    for (const cat of categories) {
+      const K = Math.max(0, Number(cat.count || 0));
+      const cond = cat.cond || 'ge1';
+      const next = new Float64Array(drawN + 1);
+      const maxX = Math.min(drawN, K);
+      for (let x = 0; x <= maxX; x++) {
+        if (!matchesOddsCondition(x, cond)) continue;
+        const ckx = comb(K, x);
+        if (ckx === 0) continue;
+        for (let used = 0; used + x <= drawN; used++) {
+          if (dp[used] > 0) next[used + x] += dp[used] * ckx;
+        }
+      }
+      dp = next;
+    }
+    const restCards = N - sumK;
+    let totalValidWays = 0;
+    for (let used = 0; used <= drawN; used++) {
+      if (dp[used] > 0) {
+        totalValidWays += dp[used] * comb(restCards, drawN - used);
+      }
+    }
+    return { valid: true, prob: Math.max(0, Math.min(1, totalValidWays / denom)), sumK };
+  }
+
+  function closeOddsCalcModal() {
+    const modal = document.getElementById('oddsCalcModal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  function openOddsCalcModal() {
+    const modal = document.getElementById('oddsCalcModal');
+    if (!modal) return;
+    const isTw = state.currentLang === 'zh_tw';
+    const curMainTotal = (state.deck.main || []).reduce((s, x) => s + Number(x.count || 0), 0);
+    const deckSize = curMainTotal >= 5 ? curMainTotal : 40;
+
+    if (!oddsCalcState || oddsCalcState.deckId !== state.deck.id) {
+      oddsCalcState = {
+        deckId: state.deck.id,
+        deckSize,
+        drawCount: 5,
+        expandedPickerCatId: null,
+        categories: [
+          { id: 'cat_1', name: isTw ? '初動 / 動點' : '初动 / 动点', count: Math.min(12, deckSize), cond: 'ge1', cardIds: [] },
+          { id: 'cat_2', name: isTw ? '手坑 / 干擾' : '手坑 / 干扰', count: Math.min(9, Math.max(0, deckSize - 12)), cond: 'ge1', cardIds: [] },
+          { id: 'cat_3', name: isTw ? '廢件（不想上手）' : '废件（不想上手）', count: Math.min(2, Math.max(0, deckSize - 21)), cond: 'eq0', cardIds: [] }
+        ]
+      };
+    } else {
+      if (curMainTotal >= 5) {
+        oddsCalcState.deckSize = curMainTotal;
+      }
+      // 永遠同步已勾選卡片的最新張數（包含卡片被刪除或主牌少於 5 張的情況）
+      for (const cat of oddsCalcState.categories) {
+        if (cat.cardIds && cat.cardIds.length > 0) {
+          cat.cardIds = cat.cardIds.filter(cid => (state.deck.main || []).some(m => Number(m.id) === cid));
+          cat.count = cat.cardIds.reduce((sum, cid) => {
+            const found = (state.deck.main || []).find(m => Number(m.id) === cid);
+            return sum + (found ? Number(found.count || 0) : 0);
+          }, 0);
+        }
+        cat.count = Math.max(0, Math.min(oddsCalcState.deckSize, Number(cat.count || 0)));
+      }
+    }
+
+    renderOddsCalcModal();
+    modal.classList.add('open');
+  }
+
+  function renderOddsCalcModal() {
+    const bodyEl = document.getElementById('oddsCalcModalBody');
+    if (!bodyEl || !oddsCalcState) return;
+    const isTw = state.currentLang === 'zh_tw';
+    const N = Math.max(1, Math.min(100, Number(oddsCalcState.deckSize || 40)));
+    const drawN = Math.max(1, Math.min(N, Number(oddsCalcState.drawCount || 5)));
+    oddsCalcState.deckSize = N;
+    oddsCalcState.drawCount = drawN;
+    for (const cat of oddsCalcState.categories) {
+      cat.count = Math.max(0, Math.min(N, Number(cat.count || 0)));
+    }
+
+    const joint = computeJointComboOdds(N, drawN, oddsCalcState.categories);
+    const fmtPct = (v) => `${(v * 100).toFixed(2)}%`;
+
+    const mainItems = (state.deck.main || []);
+    const assignedMap = new Map();
+    oddsCalcState.categories.forEach(c => {
+      (c.cardIds || []).forEach(cid => assignedMap.set(cid, c.id));
+    });
+
+    const condOpts = [
+      ['ge1', isTw ? '至少 1 張 (≥1)' : '至少 1 张 (≥1)'],
+      ['ge2', isTw ? '至少 2 張 (≥2)' : '至少 2 张 (≥2)'],
+      ['ge3', isTw ? '至少 3 張 (≥3)' : '至少 3 张 (≥3)'],
+      ['eq0', isTw ? '剛好 0 張 (不上手)' : '刚好 0 张 (不上手)'],
+      ['eq1', isTw ? '剛好 1 張 (=1)' : '刚好 1 张 (=1)'],
+      ['le1', isTw ? '最多 1 張 (≤1)' : '最多 1 张 (≤1)']
+    ];
+
+    const catsHtml = oddsCalcState.categories.map((cat, idx) => {
+      const st = computeSingleCategoryOdds(N, drawN, Number(cat.count || 0), cat.cond);
+      const isExpanded = oddsCalcState.expandedPickerCatId === cat.id;
+      const pickerHtml = (isExpanded && mainItems.length > 0) ? `
+        <div class="odds-deck-picker-grid">
+          ${mainItems.map(item => {
+        const cid = Number(item.id);
+        const c = item.card || state.allCards.get(cid);
+        const nm = c ? (isTw ? c.zh_tw.name : c.zh_cn.name) : `ID:${cid}`;
+        const artId = getDeckArtId(cid, state.deck);
+        const pickedHere = (cat.cardIds || []).includes(cid);
+        const usedOther = assignedMap.has(cid) && assignedMap.get(cid) !== cat.id;
+        return `
+              <button type="button" class="odds-deck-card-chip ${pickedHere ? 'is-picked' : ''} ${usedOther ? 'is-used-other' : ''}" data-odds-pick-cat="${cat.id}" data-odds-pick-card="${cid}">
+                <img src="${getCardImageUrls(artId, 'thumb')[0]}" alt="" onerror="window.handleImageError(this, ${artId})">
+                <span>${escapeHtml(nm)} ×${item.count}</span>
+              </button>
+            `;
+      }).join('')}
+        </div>
+      ` : '';
+
+      return `
+        <div class="odds-cat-card" data-odds-cat="${cat.id}">
+          <div class="odds-cat-row">
+            <input type="text" class="odds-cat-name" data-odds-field="name" data-odds-id="${cat.id}" value="${escapeHtml(cat.name)}" placeholder="${isTw ? '分組名稱...' : '分组名称...'}">
+            <label style="font-size:0.75rem;color:#94a3b8;">${isTw ? '張數' : '张数'}</label>
+            <input type="number" class="odds-num-input" min="0" max="${N}" data-odds-field="count" data-odds-id="${cat.id}" value="${cat.count}">
+            <select class="odds-cat-select" data-odds-field="cond" data-odds-id="${cat.id}">
+              ${condOpts.map(([val, lbl]) => `<option value="${val}" ${cat.cond === val ? 'selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+            ${mainItems.length > 0 ? `<button type="button" class="odds-chip-btn ${isExpanded ? 'is-active' : ''}" data-odds-toggle-picker="${cat.id}">${isExpanded ? (isTw ? '收起選卡' : '收起选卡') : (isTw ? '從牌組勾選' : '从卡组勾选')}</button>` : ''}
+            ${oddsCalcState.categories.length > 1 ? `<button type="button" class="odds-chip-btn" style="color:#f87171;" data-odds-del="${cat.id}" title="${isTw ? '刪除此分組' : '删除此分组'}">✕</button>` : ''}
+          </div>
+          <div class="odds-cat-result-row">
+            <div class="odds-bar-track"><div class="odds-bar-fill" style="width:${(st.match * 100).toFixed(1)}%"></div></div>
+            <span class="odds-cat-pct">${fmtPct(st.match)}</span>
+          </div>
+          <div class="odds-breakdown-pills">
+            <span>0${isTw ? '張' : '张'}: ${fmtPct(st.p0)}</span>
+            <span>1${isTw ? '張' : '张'}: ${fmtPct(st.p1)}</span>
+            <span>2${isTw ? '張+' : '张+'}: ${fmtPct(st.p2p)}</span>
+          </div>
+          ${pickerHtml}
+        </div>
+      `;
+    }).join('');
+
+    const curMainTotal = mainItems.reduce((s, x) => s + Number(x.count || 0), 0);
+
+    bodyEl.innerHTML = `
+      <div class="odds-top-controls">
+        <div class="odds-ctrl-box">
+          <span class="odds-ctrl-lbl">${isTw ? '主牌組總張數 (N)' : '主卡组总张数 (N)'}</span>
+          <div class="odds-preset-row">
+            <input type="number" class="odds-num-input" id="oddsDeckSizeInp" min="5" max="100" value="${N}">
+            ${curMainTotal >= 5 ? `<button type="button" class="odds-chip-btn ${N === curMainTotal ? 'is-active' : ''}" data-odds-set-n="${curMainTotal}">${isTw ? '目前牌組' : '当前卡组'} (${curMainTotal})</button>` : ''}
+            <button type="button" class="odds-chip-btn ${N === 40 ? 'is-active' : ''}" data-odds-set-n="40">40</button>
+            <button type="button" class="odds-chip-btn ${N === 60 ? 'is-active' : ''}" data-odds-set-n="60">60</button>
+          </div>
+        </div>
+        <div class="odds-ctrl-box">
+          <span class="odds-ctrl-lbl">${isTw ? '起手抽牌數 (n)' : '起手抽牌数 (n)'}</span>
+          <div class="odds-preset-row">
+            <input type="number" class="odds-num-input" id="oddsDrawSizeInp" min="1" max="15" value="${drawN}">
+            <button type="button" class="odds-chip-btn ${drawN === 5 ? 'is-active' : ''}" data-odds-set-draw="5">${isTw ? '先攻 5 張' : '先攻 5 张'}</button>
+            <button type="button" class="odds-chip-btn ${drawN === 6 ? 'is-active' : ''}" data-odds-set-draw="6">${isTw ? '後攻 6 張' : '后攻 6 张'}</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="odds-combo-hero ${joint.valid ? '' : 'is-warn'}">
+        <div class="odds-combo-text">
+          <strong>${isTw ? '全部條件同時達成（理想起手 Combo 率）' : '全部条件同时达成（理想起手 Combo 率）'}</strong>
+          <span>${joint.valid
+        ? (isTw ? `精準多變量超幾何分佈 · 已配置 ${joint.sumK} / ${N} 張牌，起手抽 ${drawN} 張` : `精准多变量超几何分布 · 已配置 ${joint.sumK} / ${N} 张牌，起手抽 ${drawN} 张`)
+        : (isTw ? `各分組總張數 (${joint.sumK || 0}) 超出主牌組總張數 (${N})，請調整張數` : `各分组总张数 (${joint.sumK || 0}) 超出主卡组总张数 (${N})，请调整张数`)}</span>
+        </div>
+        <div class="odds-combo-pct" id="oddsJointPctDisplay">${joint.valid ? fmtPct(joint.prob) : (isTw ? '超出張數' : '超出张数')}</div>
+      </div>
+
+      <div class="odds-cat-list">${catsHtml}</div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <button type="button" class="action-btn" id="btnOddsAddCategory">➕ ${isTw ? '新增分組條件' : '新增分组条件'}</button>
+        <button type="button" class="action-btn action-btn-primary" id="btnOddsDoneClose">${isTw ? '關閉' : '关闭'}</button>
+      </div>
+    `;
+
+    // 綁定互動事件
+    document.getElementById('oddsDeckSizeInp').addEventListener('change', (e) => {
+      oddsCalcState.deckSize = Math.max(5, Math.min(100, Number(e.target.value) || 40));
+      renderOddsCalcModal();
+    });
+    document.getElementById('oddsDrawSizeInp').addEventListener('change', (e) => {
+      oddsCalcState.drawCount = Math.max(1, Math.min(15, Number(e.target.value) || 5));
+      renderOddsCalcModal();
+    });
+    bodyEl.querySelectorAll('[data-odds-set-n]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        oddsCalcState.deckSize = Number(btn.dataset.oddsSetN);
+        renderOddsCalcModal();
+      });
+    });
+    bodyEl.querySelectorAll('[data-odds-set-draw]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        oddsCalcState.drawCount = Number(btn.dataset.oddsSetDraw);
+        renderOddsCalcModal();
+      });
+    });
+    bodyEl.querySelectorAll('[data-odds-field]').forEach(el => {
+      const evType = el.tagName === 'SELECT' ? 'change' : 'change';
+      el.addEventListener(evType, () => {
+        const cat = oddsCalcState.categories.find(c => c.id === el.dataset.oddsId);
+        if (!cat) return;
+        const field = el.dataset.oddsField;
+        if (field === 'name') {
+          cat.name = el.value;
+        } else if (field === 'count') {
+          cat.count = Math.max(0, Math.min(oddsCalcState.deckSize, Number(el.value) || 0));
+          cat.cardIds = [];
+          renderOddsCalcModal();
+        } else if (field === 'cond') {
+          cat.cond = el.value;
+          renderOddsCalcModal();
+        }
+      });
+    });
+    bodyEl.querySelectorAll('[data-odds-toggle-picker]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.oddsTogglePicker;
+        oddsCalcState.expandedPickerCatId = oddsCalcState.expandedPickerCatId === cid ? null : cid;
+        renderOddsCalcModal();
+      });
+    });
+    bodyEl.querySelectorAll('[data-odds-pick-cat]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const catId = btn.dataset.oddsPickCat;
+        const cardId = Number(btn.dataset.oddsPickCard);
+        const cat = oddsCalcState.categories.find(c => c.id === catId);
+        if (!cat) return;
+        if (!Array.isArray(cat.cardIds)) cat.cardIds = [];
+        // 互斥：若卡片原本在別組，先移出
+        for (const other of oddsCalcState.categories) {
+          if (other.id !== catId && Array.isArray(other.cardIds)) {
+            const p = other.cardIds.indexOf(cardId);
+            if (p !== -1) {
+              other.cardIds.splice(p, 1);
+              other.count = other.cardIds.reduce((s, id) => {
+                const m = mainItems.find(x => Number(x.id) === id);
+                return s + (m ? Number(m.count || 0) : 0);
+              }, 0);
+            }
+          }
+        }
+        const pos = cat.cardIds.indexOf(cardId);
+        if (pos !== -1) cat.cardIds.splice(pos, 1);
+        else cat.cardIds.push(cardId);
+        cat.count = cat.cardIds.reduce((s, id) => {
+          const m = mainItems.find(x => Number(x.id) === id);
+          return s + (m ? Number(m.count || 0) : 0);
+        }, 0);
+        renderOddsCalcModal();
+      });
+    });
+    bodyEl.querySelectorAll('[data-odds-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        oddsCalcState.categories = oddsCalcState.categories.filter(c => c.id !== btn.dataset.oddsDel);
+        renderOddsCalcModal();
+      });
+    });
+    document.getElementById('btnOddsAddCategory').addEventListener('click', () => {
+      oddsCalcState.categories.push({
+        id: 'cat_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+        name: isTw ? `自訂分組 ${oddsCalcState.categories.length + 1}` : `自定义分组 ${oddsCalcState.categories.length + 1}`,
+        count: 3,
+        cond: 'ge1',
+        cardIds: []
+      });
+      renderOddsCalcModal();
+    });
+    document.getElementById('btnOddsDoneClose').addEventListener('click', closeOddsCalcModal);
   }
 
   // ================= 加入牌組區位選擇彈窗 (主牌 vs 副牌) =================
@@ -3581,6 +4706,7 @@
           id: d.id,
           name: d.name,
           coverCardId: Number(d.coverCardId || 0),
+          altArts: sanitizeAltArtsMap(d.altArts),
           main: d.main.map(i => ({ id: i.id, count: i.count })),
           extra: d.extra.map(i => ({ id: i.id, count: i.count })),
           side: (d.side || []).map(i => ({ id: i.id, count: i.count }))
@@ -3625,6 +4751,7 @@
               id: d.id || 'deck_' + Math.random().toString(36).substr(2, 9),
               name: d.name || (isTw ? '我的牌組' : '我的牌组'),
               coverCardId: Number(d.coverCardId || 0),
+              altArts: sanitizeAltArtsMap(d.altArts),
               main,
               extra,
               side
@@ -3743,7 +4870,6 @@
       state.deck.coverCardId = 0;
     }
     renderDeckDrawer();
-    updateDeckCounter();
     saveDeckToStorage();
   }
 
@@ -3777,7 +4903,6 @@
     }
 
     renderDeckDrawer();
-    updateDeckCounter();
     saveDeckToStorage();
   }
 
@@ -3912,11 +5037,19 @@
     const navCoverImg = document.getElementById('navDeckCoverThumb');
     if (navCoverImg) {
       const covId = getDeckCoverCardId(state.deck);
+      const covArtId = covId > 0 ? getDeckArtId(covId, state.deck) : 0;
+      const covSig = covId > 0 ? `${covId}:${covArtId}` : '';
       if (covId > 0) {
-        navCoverImg.src = getCardImageUrls(covId)[0];
-        navCoverImg.onerror = () => handleImageError(navCoverImg, covId);
+        if (navCoverImg.dataset.covId !== covSig) {
+          navCoverImg.dataset.covId = covSig;
+          navCoverImg.dataset.tryIndex = '0';
+          navCoverImg.decoding = 'async';
+          navCoverImg.src = getCardImageUrls(covArtId, 'thumb')[0];
+          navCoverImg.onerror = () => handleImageError(navCoverImg, covArtId);
+        }
         navCoverImg.style.display = 'inline-block';
       } else {
+        navCoverImg.dataset.covId = '';
         navCoverImg.style.display = 'none';
       }
     }
@@ -3925,14 +5058,22 @@
     if (coverWrap && coverNameEl) {
       const isTw = state.currentLang === 'zh_tw';
       const covId = getDeckCoverCardId(state.deck);
+      const covArtId = covId > 0 ? getDeckArtId(covId, state.deck) : 0;
+      const covSig = covId > 0 ? `${covId}:${covArtId}` : '';
       const hasCustom = Number(state.deck.coverCardId || 0) > 0 && deckContainsCardId(state.deck, state.deck.coverCardId);
       if (covId > 0) {
         const covCard = state.allCards.get(covId);
         const cName = covCard ? (isTw ? covCard.zh_tw.name : covCard.zh_cn.name) : `ID: ${covId}`;
-        coverWrap.innerHTML = `<img class="deck-cover-thumb-img" src="${getCardImageUrls(covId)[0]}" alt="" onerror="window.handleImageError(this, ${covId})">`;
+        if (coverWrap.dataset.covId !== covSig) {
+          coverWrap.dataset.covId = covSig;
+          coverWrap.innerHTML = `<img class="deck-cover-thumb-img" src="${getCardImageUrls(covArtId, 'thumb')[0]}" alt="" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${covArtId})">`;
+        }
         coverNameEl.textContent = `${cName}${hasCustom ? '' : (isTw ? ' (自動)' : ' (自动)')}`;
       } else {
-        coverWrap.innerHTML = `<div class="deck-cover-thumb-empty"></div>`;
+        if (coverWrap.dataset.covId !== '') {
+          coverWrap.dataset.covId = '';
+          coverWrap.innerHTML = `<div class="deck-cover-thumb-empty"></div>`;
+        }
         coverNameEl.textContent = isTw ? '尚未加入卡片' : '尚未加入卡片';
       }
     }
@@ -3964,76 +5105,156 @@
 
     if (!state.deck.side) state.deck.side = [];
     const lang = state.currentLang;
+    const isTw = lang === 'zh_tw';
+    const activeCoverId = getDeckCoverCardId(state.deck);
 
-    const renderList = (items, poolType) => {
-      if (items.length === 0) {
-        return `<div class="empty-state" style="padding:1rem;font-size:0.8rem;">${lang === 'zh_tw' ? '尚未加入卡片' : '尚未加入卡片'}</div>`;
+    // 預先建立全牌組張數查表（O(N) 取代原本每列重複 O(N) 線性搜尋）
+    const mainCountMap = new Map();
+    const extraCountMap = new Map();
+    const sideCountMap = new Map();
+    for (const x of state.deck.main) mainCountMap.set(Number(x.id), x.count || 0);
+    for (const x of state.deck.extra) extraCountMap.set(Number(x.id), x.count || 0);
+    for (const x of state.deck.side) sideCountMap.set(Number(x.id), x.count || 0);
+
+    const buildRightCtrlHtml = (item, poolType) => {
+      const cid = Number(item.id);
+      if (state.sideSwapMode) {
+        const primaryPool = (poolType === 'main' || poolType === 'extra') ? poolType : getCardPrimaryPool(cid);
+        const inPrimary = primaryPool === 'extra' ? (extraCountMap.get(cid) || 0) : (mainCountMap.get(cid) || 0);
+        const inSide = sideCountMap.get(cid) || 0;
+        const plusDisabled = inSide <= 0 ? 'disabled' : '';
+        const minusDisabled = inPrimary <= 0 ? 'disabled' : '';
+        const targetDesc = primaryPool === 'extra'
+          ? (isTw ? '額外牌組' : '额外卡组')
+          : (isTw ? '主牌組' : '主卡组');
+        const plusTitle = isTw ? `從備牌區移入 ${targetDesc} 1 張` : `从备牌区移入${targetDesc} 1 张`;
+        const minusTitle = isTw ? `從${targetDesc}移出至備牌區 1 張` : `从${targetDesc}移出至备牌区 1 张`;
+        return {
+          sig: `swap:${primaryPool}:${plusDisabled}:${minusDisabled}:${lang}`,
+          html: `
+            <button class="deck-swap-qty-btn swap-plus" ${plusDisabled} onclick="event.stopPropagation(); window.swapCardBetweenSide(${cid}, '${poolType}', 'to_primary')" title="${plusTitle}">＋</button>
+            <button class="deck-swap-qty-btn swap-minus" ${minusDisabled} onclick="event.stopPropagation(); window.swapCardBetweenSide(${cid}, '${poolType}', 'to_side')" title="${minusTitle}">－</button>
+          `
+        };
       }
-      return items.map(item => {
-        const card = item.card || state.allCards.get(item.id);
-        const name = card
-          ? (lang === 'zh_tw' ? card.zh_tw.name : card.zh_cn.name)
-          : (lang === 'zh_tw' ? `載入中 (ID: ${item.id})` : `载入中 (ID: ${item.id})`);
-        const imgUrls = getCardImageUrls(item.id);
-        let rightCtrlHtml = '';
-        if (state.sideSwapMode) {
-          const primaryPool = (poolType === 'main' || poolType === 'extra') ? poolType : getCardPrimaryPool(item.id);
-          const inPrimary = findDeckItemObj(item.id, primaryPool)?.count || 0;
-          const inSide = findDeckItemObj(item.id, 'side')?.count || 0;
-          const plusDisabled = inSide <= 0 ? 'disabled' : '';
-          const minusDisabled = inPrimary <= 0 ? 'disabled' : '';
-          const targetDesc = primaryPool === 'extra'
-            ? (lang === 'zh_tw' ? '額外牌組' : '额外卡组')
-            : (lang === 'zh_tw' ? '主牌組' : '主卡组');
-          const plusTitle = lang === 'zh_tw' ? `從備牌區移入 ${targetDesc} 1 張` : `从备牌区移入${targetDesc} 1 张`;
-          const minusTitle = lang === 'zh_tw' ? `從${targetDesc}移出至備牌區 1 張` : `从${targetDesc}移出至备牌区 1 张`;
-          rightCtrlHtml = `
-            <div class="deck-item-swap-btns" onclick="event.stopPropagation()">
-              <button class="deck-swap-qty-btn swap-plus" ${plusDisabled} onclick="event.stopPropagation(); window.swapCardBetweenSide(${item.id}, '${poolType}', 'to_primary')" title="${plusTitle}">＋</button>
-              <button class="deck-swap-qty-btn swap-minus" ${minusDisabled} onclick="event.stopPropagation(); window.swapCardBetweenSide(${item.id}, '${poolType}', 'to_side')" title="${minusTitle}">－</button>
-            </div>
-          `;
-        } else {
-          const totalCopies = (findDeckItemObj(item.id, 'main')?.count || 0)
-            + (findDeckItemObj(item.id, 'extra')?.count || 0)
-            + (findDeckItemObj(item.id, 'side')?.count || 0);
-          const isCopyMax = totalCopies >= 3;
-          const plusDisabled = isCopyMax ? 'disabled' : '';
-          const plusTitle = isCopyMax
-            ? (lang === 'zh_tw' ? '同名卡全牌組 (含副牌) 至多 3 張' : '同名卡全牌组 (含副牌) 至多 3 张')
-            : (lang === 'zh_tw' ? '增加 1 張' : '增加 1 张');
-          const minusTitle = item.count <= 1
-            ? (lang === 'zh_tw' ? '減少 1 張（歸 0 並自清單移除）' : '减少 1 张（归 0 并自清单移除）')
-            : (lang === 'zh_tw' ? '減少 1 張' : '减少 1 张');
-          rightCtrlHtml = `
-            <div class="deck-item-swap-btns" onclick="event.stopPropagation()">
-              <button class="deck-swap-qty-btn qty-plus" ${plusDisabled} onclick="event.stopPropagation(); window.adjustDeckCardQty(${item.id}, '${poolType}', 1)" title="${plusTitle}">＋</button>
-              <button class="deck-swap-qty-btn qty-minus" onclick="event.stopPropagation(); window.adjustDeckCardQty(${item.id}, '${poolType}', -1)" title="${minusTitle}">－</button>
-            </div>
-          `;
-        }
-        const activeCoverId = getDeckCoverCardId(state.deck);
-        const isCover = Number(item.id) === activeCoverId;
-        const coverBtnTitle = isCover
-          ? (lang === 'zh_tw' ? '目前為此牌組代表圖示' : '当前为此牌组代表图示')
-          : (lang === 'zh_tw' ? '將此卡設為牌組代表圖示' : '将此卡设为牌组代表图示');
-        const coverPinBtnHtml = `<button type="button" class="deck-cover-pin-btn ${isCover ? 'is-cover' : ''}" onclick="event.stopPropagation(); window.setDeckCoverCard && window.setDeckCoverCard(${item.id})" title="${coverBtnTitle}">${isCover ? (lang === 'zh_tw' ? '圖示' : '图示') : (lang === 'zh_tw' ? '設圖示' : '设图示')}</button>`;
-        return `
-          <div class="deck-item-row ${isCover ? 'is-cover-row' : ''}" data-card-id="${item.id}" onclick="window.openCardDetailModal && window.openCardDetailModal(${item.id})">
-            <img class="deck-item-thumb" src="${imgUrls[0]}" alt="" onerror="window.handleImageError(this, ${item.id})" title="${lang === 'zh_tw' ? '點擊查看完整卡片效果' : '点击查看完整卡片效果'}">
-            <span class="deck-item-name" title="${escapeHtml(name)} (${lang === 'zh_tw' ? '點擊查看完整效果' : '点击查看完整效果'})">${escapeHtml(name)}</span>
-            ${coverPinBtnHtml}
-            <span class="deck-item-qty">x${item.count}</span>
-            ${rightCtrlHtml}
-          </div>
-        `;
-      }).join('');
+      const totalCopies = (mainCountMap.get(cid) || 0) + (extraCountMap.get(cid) || 0) + (sideCountMap.get(cid) || 0);
+      const isCopyMax = totalCopies >= 3;
+      const plusDisabled = isCopyMax ? 'disabled' : '';
+      const plusTitle = isCopyMax
+        ? (isTw ? '同名卡全牌組 (含副牌) 至多 3 張' : '同名卡全牌组 (含副牌) 至多 3 张')
+        : (isTw ? '增加 1 張' : '增加 1 张');
+      const minusTitle = item.count <= 1
+        ? (isTw ? '減少 1 張（歸 0 並自清單移除）' : '减少 1 张（归 0 并自清单移除）')
+        : (isTw ? '減少 1 張' : '减少 1 张');
+      return {
+        sig: `qty:${plusDisabled}:${item.count <= 1 ? 1 : 0}:${lang}`,
+        html: `
+          <button class="deck-swap-qty-btn qty-plus" ${plusDisabled} onclick="event.stopPropagation(); window.adjustDeckCardQty(${cid}, '${poolType}', 1)" title="${plusTitle}">＋</button>
+          <button class="deck-swap-qty-btn qty-minus" onclick="event.stopPropagation(); window.adjustDeckCardQty(${cid}, '${poolType}', -1)" title="${minusTitle}">－</button>
+        `
+      };
     };
 
-    mainListEl.innerHTML = renderList(state.deck.main, 'main');
-    extraListEl.innerHTML = renderList(state.deck.extra, 'extra');
+    // 鍵值原地複用 DOM（reconcile）：按 ＋／－／設圖示／換備牌時絕不銷毀重載既有的卡圖 <img>！
+    const reconcilePool = (container, items, poolType) => {
+      if (!container) return;
+      if (items.length === 0) {
+        if (!container.querySelector('.empty-state') || container.children.length !== 1) {
+          container.innerHTML = `<div class="empty-state" style="padding:1rem;font-size:0.8rem;">${isTw ? '尚未加入卡片' : '尚未加入卡片'}</div>`;
+        }
+        return;
+      }
+
+      const emptyEl = container.querySelector('.empty-state');
+      if (emptyEl) emptyEl.remove();
+
+      const existingMap = new Map();
+      for (const child of Array.from(container.children)) {
+        const key = child.dataset && child.dataset.cardId;
+        if (key) existingMap.set(key, child);
+        else child.remove();
+      }
+
+      const desiredKeys = new Set();
+      items.forEach((item, idx) => {
+        const cid = Number(item.id);
+        const key = String(cid);
+        desiredKeys.add(key);
+        const card = item.card || state.allCards.get(cid);
+        const name = card
+          ? (isTw ? card.zh_tw.name : card.zh_cn.name)
+          : (isTw ? `載入中 (ID: ${cid})` : `载入中 (ID: ${cid})`);
+        const isCover = cid === activeCoverId;
+        const coverBtnTitle = isCover
+          ? (isTw ? '目前為此牌組代表圖示' : '当前为此牌组代表图示')
+          : (isTw ? '將此卡設為牌組代表圖示' : '将此卡设为牌组代表图示');
+        const coverBtnText = isCover ? (isTw ? '圖示' : '图示') : (isTw ? '設圖示' : '设图示');
+        const rightCtrl = buildRightCtrlHtml(item, poolType);
+
+        const artId = getDeckArtId(cid, state.deck);
+        let row = existingMap.get(key);
+        if (row) {
+          row.classList.toggle('is-cover-row', isCover);
+          const thumbEl = row.querySelector('.deck-item-thumb');
+          if (thumbEl && thumbEl.dataset.artId !== String(artId)) {
+            thumbEl.dataset.artId = String(artId);
+            thumbEl.dataset.tryIndex = '0';
+            thumbEl.dataset.triedUrls = '';
+            thumbEl.style.display = '';
+            const oldFallbackSvg = row.querySelector('.card-fallback-svg');
+            if (oldFallbackSvg) oldFallbackSvg.remove();
+            thumbEl.src = getCardImageUrls(artId, 'thumb')[0];
+            thumbEl.onerror = () => handleImageError(thumbEl, artId);
+          }
+          const nameEl = row.querySelector('.deck-item-name');
+          if (nameEl && nameEl.textContent !== name) {
+            nameEl.textContent = name;
+            nameEl.title = `${name} (${isTw ? '點擊查看完整效果' : '点击查看完整效果'})`;
+          }
+          const pinBtn = row.querySelector('.deck-cover-pin-btn');
+          if (pinBtn) {
+            pinBtn.classList.toggle('is-cover', isCover);
+            if (pinBtn.textContent !== coverBtnText) pinBtn.textContent = coverBtnText;
+            pinBtn.title = coverBtnTitle;
+          }
+          const qtyEl = row.querySelector('.deck-item-qty');
+          const qtyTxt = `x${item.count}`;
+          if (qtyEl && qtyEl.textContent !== qtyTxt) qtyEl.textContent = qtyTxt;
+          const ctrlBox = row.querySelector('.deck-item-swap-btns');
+          if (ctrlBox && ctrlBox.dataset.ctrlSig !== rightCtrl.sig) {
+            ctrlBox.dataset.ctrlSig = rightCtrl.sig;
+            ctrlBox.innerHTML = rightCtrl.html;
+          }
+        } else {
+          const imgUrls = getCardImageUrls(artId, 'thumb');
+          row = document.createElement('div');
+          row.className = `deck-item-row ${isCover ? 'is-cover-row' : ''}`;
+          row.dataset.cardId = key;
+          row.setAttribute('onclick', `window.openCardDetailModal && window.openCardDetailModal(${cid})`);
+          row.innerHTML = `
+            <img class="deck-item-thumb" src="${imgUrls[0]}" data-art-id="${artId}" data-try-index="0" width="28" height="40" alt="" loading="lazy" decoding="async" onerror="window.handleImageError(this, ${artId})" title="${isTw ? '點擊查看完整卡片效果' : '点击查看完整卡片效果'}">
+            <span class="deck-item-name" title="${escapeHtml(name)} (${isTw ? '點擊查看完整效果' : '点击查看完整效果'})">${escapeHtml(name)}</span>
+            <button type="button" class="deck-cover-pin-btn ${isCover ? 'is-cover' : ''}" onclick="event.stopPropagation(); window.setDeckCoverCard && window.setDeckCoverCard(${cid})" title="${coverBtnTitle}">${coverBtnText}</button>
+            <span class="deck-item-qty">x${item.count}</span>
+            <div class="deck-item-swap-btns" data-ctrl-sig="${rightCtrl.sig}" onclick="event.stopPropagation()">${rightCtrl.html}</div>
+          `;
+        }
+
+        const currentAtIdx = container.children[idx];
+        if (currentAtIdx !== row) {
+          container.insertBefore(row, currentAtIdx || null);
+        }
+      });
+
+      for (const [key, node] of existingMap.entries()) {
+        if (!desiredKeys.has(key)) node.remove();
+      }
+    };
+
+    reconcilePool(mainListEl, state.deck.main, 'main');
+    reconcilePool(extraListEl, state.deck.extra, 'extra');
     if (sideListEl) {
-      sideListEl.innerHTML = renderList(state.deck.side, 'side');
+      reconcilePool(sideListEl, state.deck.side, 'side');
     }
     updateSideSwapUi();
     updateDeckCounter();
@@ -4111,7 +5332,8 @@
     const isLink = (card.data.type & TYPE_LINK) !== 0;
     const isXyz = (card.data.type & TYPE_XYZ) !== 0;
 
-    const imgUrls = getCardImageUrls(card.id);
+    const activeArtId = getDeckArtId(card.id, state.deck);
+    const imgUrls = getCardImageUrls(activeArtId, 'full');
     const attrInfo = getAttributeBadge(card.data.attribute, lang);
     const raceName = getRaceName(card.data.race, lang);
     const archetypes = getCardArchetypes(card);
@@ -4151,7 +5373,7 @@
     modalBody.innerHTML = `
       <div class="card-modal-hero">
         <div class="card-modal-art-box" id="cardModalArtBox" title="${lang === 'zh_tw' ? '點擊放大高畫質大圖' : '点击放大高画质大图'}">
-          <img class="card-modal-art-img" src="${imgUrls[0]}" alt="${escapeHtml(name)}" onerror="window.handleImageError(this, ${card.id})">
+          <img class="card-modal-art-img" src="${getCardImageUrls(getDeckArtId(card.id, state.deck), 'full')[0]}" data-try-index="0" data-img-tier="full" decoding="async" alt="${escapeHtml(name)}" onerror="window.handleImageError(this, ${getDeckArtId(card.id, state.deck)})">
           <div class="zoom-hint-badge" style="font-size:0.7rem;padding:2px 4px;">🔍 ${lang === 'zh_tw' ? '點擊放大' : '点击放大'}</div>
         </div>
 
@@ -4218,6 +5440,8 @@
         </div>
       </div>
 
+      <div id="modalAltArtMount"></div>
+
       <!-- 效果文本區域 -->
       <div class="card-modal-effect-section">
         ${isPendulum ? `
@@ -4255,6 +5479,7 @@
     `;
 
     bindCardDetailModalEvents(card, archetypes);
+    mountAltArtPicker(document.getElementById('modalAltArtMount'), card);
   }
 
   function bindCardDetailModalEvents(card, archetypes) {
@@ -4268,8 +5493,9 @@
     const artBox = document.getElementById('cardModalArtBox');
     if (artBox) {
       artBox.addEventListener('click', () => {
-        const imgUrls = getCardImageUrls(card.id);
-        openLightbox(imgUrls[0], name, card);
+        const activeArtId = getDeckArtId(card.id, state.deck);
+        const imgUrls = getCardImageUrls(activeArtId, 'full');
+        openLightbox(imgUrls[0], name, activeArtId);
       });
     }
 
@@ -5604,24 +6830,84 @@
       state.deck.extra = [];
       state.deck.side = [];
       state.deck.coverCardId = 0;
+      state.deck.altArts = {};
+
+      // 反查表：將 .ydk 裡的異圖 Passcode（例如 14558128）歸戶回標準卡號（14558127）並保留異圖設定
+      const importedIdToCanonical = new Map();
+      const importedAltArts = {};
+      let enNameIndex = null;
+      const findCanonicalByEnName = (enName) => {
+        if (!enName) return null;
+        if (!enNameIndex) {
+          enNameIndex = new Map();
+          for (const c of state.allCards.values()) {
+            if (c && c.en_name) {
+              enNameIndex.set(String(c.en_name).trim().toLowerCase(), c);
+            }
+          }
+        }
+        return enNameIndex.get(String(enName).trim().toLowerCase()) || null;
+      };
 
       const loadCardById = async (id) => {
-        if (state.allCards.has(id)) {
-          return state.allCards.get(id);
+        const numId = Number(id);
+        if (state.allCards.has(numId)) {
+          importedIdToCanonical.set(numId, numId);
+          return state.allCards.get(numId);
         }
+        // 1. 先從本地異圖快取反查（零網路延遲）
+        for (const [canonId, artArr] of altArtListCache.entries()) {
+          if (Array.isArray(artArr) && artArr.includes(numId) && state.allCards.has(canonId)) {
+            importedIdToCanonical.set(numId, canonId);
+            if (numId !== canonId) importedAltArts[String(canonId)] = numId;
+            return state.allCards.get(canonId);
+          }
+        }
+        // 2. 透過 YGOProDeck API 反查是否為官方異圖 Passcode
         try {
-          const resp = await fetch(`https://ygocdb.com/api/v0/card/${id}`);
+          const ygdResp = await fetch(`https://db.ygoprodeck.com/api/v7/cardinfo.php?id=${numId}`);
+          if (ygdResp.ok) {
+            const ygdData = await ygdResp.json();
+            const entry = ygdData && Array.isArray(ygdData.data) ? ygdData.data[0] : null;
+            if (entry) {
+              let canonCard = null;
+              if (Array.isArray(entry.card_images)) {
+                for (const ci of entry.card_images) {
+                  const cid = Number(ci && ci.id);
+                  if (cid > 0 && state.allCards.has(cid)) {
+                    canonCard = state.allCards.get(cid);
+                    break;
+                  }
+                }
+              }
+              if (!canonCard && entry.name) {
+                canonCard = findCanonicalByEnName(entry.name);
+              }
+              if (canonCard) {
+                importedIdToCanonical.set(numId, canonCard.id);
+                if (numId !== canonCard.id) {
+                  importedAltArts[String(canonCard.id)] = numId;
+                }
+                return canonCard;
+              }
+            }
+          }
+        } catch (e) { }
+        // 3. 退回百鴿 API 查詢最新尚未入庫的 OCG 卡
+        try {
+          const resp = await fetch(`https://ygocdb.com/api/v0/card/${numId}`);
           if (resp.ok) {
             const raw = await resp.json();
             const card = normalizeCard(raw);
             if (card) {
               state.allCards.set(card.id, card);
               saveCardToDB(card);
+              importedIdToCanonical.set(numId, card.id);
               return card;
             }
           }
         } catch (e) {
-          console.warn('線上讀取卡片失敗:', id, e);
+          console.warn('線上讀取卡片失敗:', numId, e);
         }
         return null;
       };
@@ -5630,11 +6916,12 @@
       const allUniqueIds = Array.from(new Set([...mainIds, ...extraIds, ...sideIds]));
       await Promise.all(allUniqueIds.map(id => loadCardById(id)));
 
-      // 聚合 Main / Extra Deck（自動依卡片實際種類 isExtra 校正歸位，防止無 #extra 標題或分區誤植的檔案把額外怪塞進主牌組）
+      // 聚合 Main / Extra Deck（自動依卡片實際種類 isExtra 校正歸位，並將異圖卡號歸戶至標準卡號）
       const mainCountMap = {};
       const extraCountMap = {};
-      for (const id of [...mainIds, ...extraIds]) {
-        const card = state.allCards.get(Number(id));
+      for (const rawId of [...mainIds, ...extraIds]) {
+        const canonId = importedIdToCanonical.get(Number(rawId)) || Number(rawId);
+        const card = state.allCards.get(canonId);
         if (!card) continue;
         if (card.data && card.data.isExtra) {
           extraCountMap[card.id] = (extraCountMap[card.id] || 0) + 1;
@@ -5657,9 +6944,14 @@
         }
       }
 
-      // 聚合 Side Deck
+      // 聚合 Side Deck（同樣歸戶異圖卡號）
       const sideCountMap = {};
-      for (const id of sideIds) sideCountMap[id] = (sideCountMap[id] || 0) + 1;
+      for (const rawId of sideIds) {
+        const canonId = importedIdToCanonical.get(Number(rawId)) || Number(rawId);
+        if (state.allCards.has(canonId)) {
+          sideCountMap[canonId] = (sideCountMap[canonId] || 0) + 1;
+        }
+      }
       for (const idStr in sideCountMap) {
         const id = Number(idStr);
         const card = state.allCards.get(id);
@@ -5667,6 +6959,8 @@
           state.deck.side.push({ id, count: sideCountMap[id], card });
         }
       }
+
+      state.deck.altArts = sanitizeAltArtsMap(importedAltArts);
 
       if (file && file.name) {
         const baseName = file.name.replace(/\.ydk$/i, '').trim();
@@ -5679,6 +6973,7 @@
       renderDeckSelectOptions();
       renderDeckDrawer();
       updateDeckCounter();
+      refreshOpenCardViews();
       saveDeckToStorage();
       performFilterAndRender();
       showToast(state.currentLang === 'zh_tw' ? `已成功匯入牌組「${state.deck.name}」！` : `已成功导入牌组「${state.deck.name}」！`);
@@ -5759,6 +7054,8 @@
     if (!modal || !img) return;
     img.src = imgUrl;
     img.dataset.tryIndex = '0';
+    img.dataset.imgTier = 'full';
+    img.decoding = 'async';
     if (card) {
       img.onerror = () => handleImageError(img, card);
     }
@@ -5850,10 +7147,12 @@
         localStorage.setItem('ygo_lang', state.currentLang);
         updateLanguageUI();
         performFilterAndRender();
-        if (state.selectedCard) {
-          renderCardInspector(state.selectedCard);
-        }
+        refreshOpenCardViews();
         renderDeckDrawer();
+        const oddsM = document.getElementById('oddsCalcModal');
+        if (oddsM && oddsM.classList.contains('open')) renderOddsCalcModal();
+        const shareM = document.getElementById('deckShareModal');
+        if (shareM && shareM.classList.contains('open')) openDeckShareModal(activeShareModalIncoming);
         showToast(state.currentLang === 'zh_tw' ? '已切換為：繁體中文 (台灣用語)' : '已切换为：简体中文');
       });
     }
@@ -6448,6 +7747,52 @@
       });
     }
 
+    const btnDuplicateDeck = document.getElementById('btnDuplicateDeck');
+    if (btnDuplicateDeck) {
+      btnDuplicateDeck.addEventListener('click', () => {
+        duplicateCurrentDeck();
+      });
+    }
+
+    const btnSortDeck = document.getElementById('btnSortDeck');
+    if (btnSortDeck) {
+      btnSortDeck.addEventListener('click', () => {
+        sortCurrentDeck();
+      });
+    }
+
+    const btnShareDeckLink = document.getElementById('btnShareDeckLink');
+    if (btnShareDeckLink) {
+      btnShareDeckLink.addEventListener('click', () => {
+        openDeckShareModal(null);
+      });
+    }
+
+    const btnOddsCalc = document.getElementById('btnOddsCalc');
+    if (btnOddsCalc) {
+      btnOddsCalc.addEventListener('click', () => {
+        openOddsCalcModal();
+      });
+    }
+
+    const deckShareModal = document.getElementById('deckShareModal');
+    const btnCloseDeckShareModal = document.getElementById('btnCloseDeckShareModal');
+    if (btnCloseDeckShareModal) btnCloseDeckShareModal.addEventListener('click', closeDeckShareModal);
+    if (deckShareModal) {
+      deckShareModal.addEventListener('click', (e) => {
+        if (e.target === deckShareModal) closeDeckShareModal();
+      });
+    }
+
+    const oddsCalcModal = document.getElementById('oddsCalcModal');
+    const btnCloseOddsCalcModal = document.getElementById('btnCloseOddsCalcModal');
+    if (btnCloseOddsCalcModal) btnCloseOddsCalcModal.addEventListener('click', closeOddsCalcModal);
+    if (oddsCalcModal) {
+      oddsCalcModal.addEventListener('click', (e) => {
+        if (e.target === oddsCalcModal) closeOddsCalcModal();
+      });
+    }
+
     const btnRenameDeck = document.getElementById('btnRenameDeck');
     if (btnRenameDeck) {
       btnRenameDeck.addEventListener('click', () => {
@@ -6576,8 +7921,11 @@
           state.deck.main = [];
           state.deck.extra = [];
           state.deck.side = [];
+          state.deck.coverCardId = 0;
+          state.deck.altArts = {};
           renderDeckDrawer();
           updateDeckCounter();
+          refreshOpenCardViews();
           saveDeckToStorage();
           showToast(state.currentLang === 'zh_tw' ? '已清空牌組' : '已清空牌组');
         }
@@ -6656,12 +8004,20 @@
       });
     }
 
-    // 鍵盤快速鍵（依浮層 z-index 由上而下逐層關閉，避免一次關錯多層；演牌場開啟時不干擾）
+    // 鍵盤快速鍵（依浮層 z-index 由上而下逐層關閉，避免一次關錯多層；演牌場／對戰／房間開啟時不干擾）
     window.addEventListener('keydown', (e) => {
       const simRoot = document.getElementById('comboSimulatorRoot');
       if (simRoot && simRoot.classList.contains('active')) return;
+      const duelRoot = document.getElementById('mdDuelRoot');
+      if (duelRoot && duelRoot.classList.contains('active')) return;
+      const roomRoot = document.getElementById('duelRoomRoot');
+      if (roomRoot && roomRoot.classList.contains('active')) return;
 
       if (e.key === 'Escape') {
+        const oddsM = document.getElementById('oddsCalcModal');
+        if (oddsM && oddsM.classList.contains('open')) { closeOddsCalcModal(); return; }
+        const shareM = document.getElementById('deckShareModal');
+        if (shareM && shareM.classList.contains('open')) { closeDeckShareModal(); return; }
         const lbModal = document.getElementById('lightboxModal');
         if (lbModal && lbModal.classList.contains('open')) {
           closeLightbox();
@@ -6847,6 +8203,9 @@
       setPlayerName,
       getDeckCoverCardId,
       setDeckCoverCard,
+      getDeckArtId,
+      setDeckCardArt,
+      fetchCardAltArtIds,
       openDeckCoverPickerModal,
       closeDeckCoverPickerModal,
       matchesFilter,
@@ -6873,6 +8232,18 @@
       closeDeckNameModal,
       handleConfirmDeckName,
       deleteCurrentDeck,
+      duplicateCurrentDeck,
+      sortCurrentDeck,
+      encodeDeckShareString,
+      decodeDeckShareString,
+      buildShareDeckUrl,
+      openDeckShareModal,
+      closeDeckShareModal,
+      importSharedDeckObject,
+      openOddsCalcModal,
+      closeOddsCalcModal,
+      computeSingleCategoryOdds,
+      computeJointComboOdds,
       toggleDeckTargetPopover,
       closeDeckTargetPopover,
       renderPopoverDeckListHtml,
@@ -6967,11 +8338,14 @@
     if (typeof window.__ygoFinishBoot === 'function') {
       window.__ygoFinishBoot(state.allCards.size);
     }
+    prewarmActiveDeckImages();
 
     // 若網址帶有 ?room=XXXXXX 邀請連結，自動開啟對戰房間準備加入！
     if (window.ygoDuelRoom && typeof window.ygoDuelRoom.checkUrlRoomInvite === 'function') {
       window.ygoDuelRoom.checkUrlRoomInvite();
     }
+    // 若網址帶有 ?deck=... 分享牌組連結，自動開啟預覽並一鍵匯入！
+    checkUrlDeckShareInvite();
 
     // 2. 背景非同步初始化 IndexedDB (僅載入額外取得的卡片)
     initIndexedDB().then((db) => {

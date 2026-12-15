@@ -6,6 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>YGO小工具 - 決鬥者卡片效果檢索 & 線上演牌工具</title>
 
+  <!-- 提前建立卡圖 CDN 連線（DNS + TLS 預熱），大幅加速組牌與檢索圖片載入 -->
+  <link rel="preconnect" href="https://cdn.233.momobako.com">
+  <link rel="dns-prefetch" href="https://cdn.233.momobako.com">
+  <link rel="preconnect" href="https://images.ygoprodeck.com" crossorigin>
+  <link rel="dns-prefetch" href="https://images.ygoprodeck.com">
+
   <!-- 社群分享預覽與簡短說明 (LINE / FB / Discord / 搜尋引擎) -->
   <meta name="description" content="遊戲王中英卡名、效果檢索與組牌工具">
   <meta property="og:title" content="YGO小工具">
@@ -111,7 +117,7 @@
   <script>
     (function () {
       var bootStartTs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      var MIN_BOOT_VISIBLE_MS = 850;
+      var MIN_BOOT_VISIBLE_MS = 260;
       try {
         if (localStorage.getItem('ygo_lang') === 'zh_cn') {
           var introEl = document.getElementById('appLoadingIntro');
@@ -496,6 +502,9 @@
       <button class="deck-manage-btn btn-add-deck" id="btnNewDeck" title="新增牌組 (為新牌組取名)">
         <span>➕</span> <span class="deck-btn-text" data-i18n-tw="新牌組" data-i18n-cn="新牌组">新牌組</span>
       </button>
+      <button class="deck-icon-btn" id="btnDuplicateDeck" title="複製當前牌組">
+        📋
+      </button>
       <button class="deck-icon-btn" id="btnRenameDeck" title="重新命名當前牌組">
         ✏️
       </button>
@@ -519,6 +528,18 @@
         <input type="text" id="drawerPlayerNameInput" class="deck-player-input" maxlength="18" placeholder="輸入決鬥者名稱..."
           autocomplete="off">
       </div>
+    </div>
+
+    <div class="deck-quick-tools-bar">
+      <button type="button" class="deck-qtool-btn" id="btnSortDeck" title="依卡片種類、星數與攻守自動排序主／額外／副牌組">
+        🔀 <span data-i18n-tw="自動排序" data-i18n-cn="自动排序">自動排序</span>
+      </button>
+      <button type="button" class="deck-qtool-btn" id="btnOddsCalc" title="計算起手 5／6 張抽到動點、手坑與理想 Combo 的精準超幾何機率">
+        📊 <span data-i18n-tw="起手機率" data-i18n-cn="起手概率">起手機率</span>
+      </button>
+      <button type="button" class="deck-qtool-btn is-accent" id="btnShareDeckLink" title="產生一鍵分享網址或貼上連結匯入">
+        🔗 <span data-i18n-tw="分享連結" data-i18n-cn="分享链接">分享連結</span>
+      </button>
     </div>
 
     <div class="deck-side-swap-banner" id="deckSideSwapBanner" style="display: none;"></div>
@@ -756,6 +777,28 @@
         <button class="deck-modal-close" id="btnCloseDeckCoverModal">✕</button>
       </div>
       <div class="deck-modal-body" id="deckCoverPickerBody"></div>
+    </div>
+  </div>
+
+  <!-- 一鍵分享牌組連結 / 匯入分享連結 Modal -->
+  <div class="deck-modal-overlay" id="deckShareModal">
+    <div class="deck-modal-dialog deck-share-dialog">
+      <div class="deck-modal-header">
+        <h3 id="deckShareModalTitle" data-i18n-tw="分享牌組連結" data-i18n-cn="分享卡组链接">分享牌組連結</h3>
+        <button class="deck-modal-close" id="btnCloseDeckShareModal">✕</button>
+      </div>
+      <div class="deck-modal-body" id="deckShareModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 起手機率計算機 Modal（超幾何分佈） -->
+  <div class="deck-modal-overlay" id="oddsCalcModal">
+    <div class="deck-modal-dialog odds-calc-dialog">
+      <div class="deck-modal-header">
+        <h3 id="oddsCalcModalTitle" data-i18n-tw="起手機率計算機（超幾何分佈）" data-i18n-cn="起手概率计算器（超几何分布）">起手機率計算機（超幾何分佈）</h3>
+        <button class="deck-modal-close" id="btnCloseOddsCalcModal">✕</button>
+      </div>
+      <div class="deck-modal-body" id="oddsCalcModalBody"></div>
     </div>
   </div>
 

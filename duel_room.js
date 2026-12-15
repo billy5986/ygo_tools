@@ -182,10 +182,14 @@
     }
     const d = app.state.deck;
     const covId = app.getDeckCoverCardId ? app.getDeckCoverCardId(d) : Number(d.coverCardId || 0);
+    const covArtId = (covId > 0 && app.getDeckArtId) ? app.getDeckArtId(covId, d) : covId;
+    const altArts = (d.altArts && typeof d.altArts === 'object') ? { ...d.altArts } : {};
     return {
       id: d.id,
       name: d.name || t('我的牌組', '我的卡组'),
       coverCardId: covId,
+      coverArtId: covArtId,
+      altArts,
       main: (d.main || []).map(i => ({ id: Number(i.id), count: Number(i.count || 1) })),
       extra: (d.extra || []).map(i => ({ id: Number(i.id), count: Number(i.count || 1) })),
       side: (d.side || []).map(i => ({ id: Number(i.id), count: Number(i.count || 1) }))
@@ -194,9 +198,11 @@
 
   function summarizeDeck(fullDeck) {
     const sum = (arr) => (arr || []).reduce((a, b) => a + Number(b.count || 0), 0);
+    const covId = Number((fullDeck && fullDeck.coverCardId) || 0);
+    const covArtId = Number((fullDeck && fullDeck.coverArtId) || (fullDeck && fullDeck.altArts && fullDeck.altArts[String(covId)]) || covId);
     return {
       name: (fullDeck && fullDeck.name) || t('未命名牌組', '未命名卡组'),
-      coverCardId: Number((fullDeck && fullDeck.coverCardId) || 0),
+      coverCardId: covArtId,
       mainCount: sum(fullDeck && fullDeck.main),
       extraCount: sum(fullDeck && fullDeck.extra),
       sideCount: sum(fullDeck && fullDeck.side)
@@ -381,8 +387,9 @@
       }
       broadcastRoomState();
 
-      // 若房間正在對戰中，讓中途加進來的觀戰者也能立即收到最新決鬥盤面同步！
-      if (roomState.status === 'dueling' && window.ygoDuel && typeof window.ygoDuel.sendFullSnapshotToSpectator === 'function') {
+      // 若房間正在對戰中，僅對「非出戰選手」的新加入觀戰者同步觀戰盤面（避免選手的 WebRTC 二次握手被誤判為觀戰者！）
+      const isActiveDuelist = fromId === roomState.duelistAId || fromId === roomState.duelistBId;
+      if (!isActiveDuelist && roomState.status === 'dueling' && window.ygoDuel && typeof window.ygoDuel.sendFullSnapshotToSpectator === 'function') {
         window.ygoDuel.sendFullSnapshotToSpectator(fromId);
       }
       return;
@@ -624,6 +631,7 @@
       roomCode: code,
       hostId: localClientId,
       status: 'lobby',
+      matchFormat: 'BO1',
       duelistAId: localClientId,
       duelistBId: null,
       members: [
@@ -843,6 +851,10 @@
 
   function startRoomMatchFromHost() {
     if (activeRole !== 'host' || !roomState) return;
+    if (window.location.protocol === 'file:') {
+      toast(t('file:// 本機檔案無法載入對戰核心，請透過「啟動對戰伺服器.bat」或 HTTPS 網頁開啟！', 'file:// 本地文件无法加载对战核心，请通过「启动对战服务器.bat」或 HTTPS 网页开启！'));
+      return;
+    }
     const idA = roomState.duelistAId;
     const idB = roomState.duelistBId;
     if (!idA || !idB || idA === idB) {
@@ -894,10 +906,11 @@
       .map(m => ({ clientId: m.clientId, name: m.name }));
 
     roomState.status = 'dueling';
+    const matchFormat = roomState.matchFormat === 'BO3' ? 'BO3' : 'BO1';
     pushRoomSysChat(
-      `對戰開始！「${memA.name}」(${memA.deckSummary.name}) VS 「${memB.name}」(${memB.deckSummary.name})` +
+      `對戰開始 [${matchFormat}]！「${memA.name}」(${memA.deckSummary.name}) VS 「${memB.name}」(${memB.deckSummary.name})` +
         (spectators.length > 0 ? ` · 觀戰：${spectators.map(s => s.name).join('、')}` : ''),
-      `对战开始！「${memA.name}」(${memA.deckSummary.name}) VS 「${memB.name}」(${memB.deckSummary.name})` +
+      `对战开始 [${matchFormat}]！「${memA.name}」(${memA.deckSummary.name}) VS 「${memB.name}」(${memB.deckSummary.name})` +
         (spectators.length > 0 ? ` · 观战：${spectators.map(s => s.name).join('、')}` : '')
     );
     broadcastRoomState();
@@ -909,6 +922,7 @@
     window.ygoDuel.startRoomHostDuel({
       roomCode: activeRoomCode,
       localClientId,
+      matchFormat,
       playerA: { clientId: idA, name: memA.name, deck: deckA },
       playerB: { clientId: idB, name: memB.name, deck: deckB },
       spectators,
@@ -1137,6 +1151,24 @@
         return `<div class="droom-chat-msg"><span class="droom-chat-who">${esc(c.who)}：</span><span>${esc(c.text)}</span></div>`;
       }).join('');
 
+      const curFmt = roomState.matchFormat === 'BO3' ? 'BO3' : 'BO1';
+      const fmtBarHtml = isHost && roomState.status === 'lobby'
+        ? `
+          <div class="droom-format-bar">
+            <span class="droom-format-lbl">${t('對戰賽制', '对战赛制')}</span>
+            <div class="droom-format-pills">
+              <button type="button" class="droom-fmt-btn ${curFmt === 'BO1' ? 'is-active' : ''}" data-droom-fmt="BO1">BO1 · ${t('單局決勝', '单局决胜')}</button>
+              <button type="button" class="droom-fmt-btn ${curFmt === 'BO3' ? 'is-active' : ''}" data-droom-fmt="BO3">BO3 · ${t('三戰兩勝＋換備牌', '三战两胜＋换备牌')}</button>
+            </div>
+          </div>
+        `
+        : `
+          <div class="droom-format-bar">
+            <span class="droom-format-lbl">${t('目前賽制', '当前赛制')}</span>
+            <span class="droom-fmt-readonly ${curFmt === 'BO3' ? 'is-bo3' : ''}">${curFmt === 'BO3' ? t('BO3 · 三戰兩勝（含局間換備牌）', 'BO3 · 三战两胜（含局间换备牌）') : t('BO1 · 單局決勝', 'BO1 · 单局决胜')}</span>
+          </div>
+        `;
+
       mainContentHtml = `
         <div class="droom-room-bar">
           <div class="droom-code-display">
@@ -1149,6 +1181,7 @@
             <button type="button" class="droom-btn droom-btn-sm droom-btn-danger" id="droomLeaveBtn">${isHost ? t('解散房間', '解散房间') : t('離開房間', '离开房间')}</button>
           </div>
         </div>
+        ${fmtBarHtml}
 
         ${buildProfileCardHtml()}
 
@@ -1250,6 +1283,15 @@
     root.onclick = (e) => {
       if (e.target === root) closeRoomOverlayKeepConnection();
     };
+    if (!window.__droomEscapeBound) {
+      window.__droomEscapeBound = true;
+      window.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || !isOverlayOpen) return;
+        const coverM = document.getElementById('deckCoverPickerModal');
+        if (coverM && coverM.classList.contains('open')) return;
+        closeRoomOverlayKeepConnection();
+      });
+    }
 
     const nameInp = document.getElementById('droomPlayerNameInp');
     if (nameInp) {
@@ -1386,6 +1428,20 @@
       });
     }
 
+    root.querySelectorAll('[data-droom-fmt]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (activeRole !== 'host' || !roomState || roomState.status !== 'lobby') return;
+        const nextFmt = btn.dataset.droomFmt === 'BO3' ? 'BO3' : 'BO1';
+        if (roomState.matchFormat === nextFmt) return;
+        roomState.matchFormat = nextFmt;
+        pushRoomSysChat(
+          `房主將賽制切換為 ${nextFmt === 'BO3' ? 'BO3（三戰兩勝＋局間換備牌）' : 'BO1（單局決勝）'}`,
+          `房主将赛制切换为 ${nextFmt === 'BO3' ? 'BO3（三战两胜＋局间换备牌）' : 'BO1（单局决胜）'}`
+        );
+        broadcastRoomState();
+      });
+    });
+
     root.querySelectorAll('[data-droom-assign]').forEach(btn => {
       btn.addEventListener('click', () => {
         const [cid, seat] = btn.dataset.droomAssign.split(':');
@@ -1469,6 +1525,23 @@
       }, 30);
     }
   });
+
+  // 瀏覽器分頁關閉／重整時主動通知房間成員離線，避免幽靈成員與對戰久等逾時
+  if (!window.__droomUnloadBound) {
+    window.__droomUnloadBound = true;
+    const notifyBeforeLeave = () => {
+      if (!activeRoomCode) return;
+      try {
+        if (activeRole === 'host') {
+          sendEnvelopeFromHost(null, 'ROOM_CLOSED', {});
+        } else if (activeRole === 'guest') {
+          sendEnvelopeToHost('LEAVE_ROOM', {});
+        }
+      } catch (e) {}
+    };
+    window.addEventListener('beforeunload', notifyBeforeLeave);
+    window.addEventListener('pagehide', notifyBeforeLeave);
+  }
 
   window.ygoDuelRoom = {
     open: openRoomOverlay,

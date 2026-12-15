@@ -419,7 +419,8 @@
             `https://cdn.jsdelivr.net/gh/ProjectIgnis/CardScripts@master/pre-release/${clean}`,
             `https://raw.githubusercontent.com/ProjectIgnis/CardScripts/master/official/${clean}`,
             `https://raw.githubusercontent.com/ProjectIgnis/CardScripts/master/pre-release/${clean}`,
-            `https://cdn.jsdelivr.net/gh/Fluorohydride/ygopro-scripts@master/${clean}`
+            `https://cdn.jsdelivr.net/gh/Fluorohydride/ygopro-scripts@master/${clean}`,
+            `https://raw.githubusercontent.com/Fluorohydride/ygopro-scripts/master/${clean}`
           ]
         : [
             `https://cdn.jsdelivr.net/gh/ProjectIgnis/CardScripts@master/${clean}`,
@@ -1178,6 +1179,77 @@
       rscale,
       link_marker: isLink ? Number((meta.raw && meta.raw.data ? meta.raw.data.def : meta.data.linkMarkers) || 0) : 0
     };
+  }
+
+  // YGOPro1 (Fluorohydride/ygopro-scripts) 新卡腳本相容層：
+  // 當最新 OCG 卡（如《高嶺之天仙 迦陵》）尚未進 ProjectIgnis 而從 Fluorohydride 載入時，
+  // 自動補齊 GetID 第 3 參數 o、aux.AddXyzProcedure/AddLinkProcedure/AddSynchroProcedure、
+  // aux.NecroValleyFilter、CATEGORY_DECK_SPSUMMON 與 bit 函式庫，避免腳本註冊失敗！
+  const YGOPRO1_COMPAT_LUA = `
+if type(GetID) == "function" and not _G.__YGO1_GETID_SHIM then
+  _G.__YGO1_GETID_SHIM = true
+  local _origGetID = GetID
+  function GetID()
+    local s, id, o = _origGetID()
+    return s, id, o or 100
+  end
+end
+
+CATEGORY_DECK_SPSUMMON = CATEGORY_DECK_SPSUMMON or 0
+
+if not bit then
+  bit = {
+    band = function(a, b) return (a or 0) & (b or 0) end,
+    bor = function(a, b) return (a or 0) | (b or 0) end,
+    bxor = function(a, b) return (a or 0) ~ (b or 0) end,
+    bnot = function(a) return ~(a or 0) end,
+    lshift = function(a, b) return (a or 0) << (b or 0) end,
+    rshift = function(a, b) return (a or 0) >> (b or 0) end
+  }
+end
+
+if Auxiliary then
+  if not Auxiliary.AddXyzProcedure and Xyz and Xyz.AddProcedure then
+    Auxiliary.AddXyzProcedure = function(c, f, lv, ct, alterf, desc, maxct, op)
+      return Xyz.AddProcedure(c, f, lv, ct, alterf, desc, maxct, op)
+    end
+  end
+  if not Auxiliary.AddXyzProcedureLevelFree and Xyz and Xyz.AddProcedureLevelFree then
+    Auxiliary.AddXyzProcedureLevelFree = Xyz.AddProcedureLevelFree
+  end
+  if not Auxiliary.AddLinkProcedure and Link and Link.AddProcedure then
+    Auxiliary.AddLinkProcedure = function(c, f, min, max, gf)
+      return Link.AddProcedure(c, f, min, max, gf)
+    end
+  end
+  if not Auxiliary.AddSynchroProcedure and Synchro and Synchro.AddProcedure then
+    Auxiliary.AddSynchroProcedure = function(c, f1, f2, minc, maxc)
+      return Synchro.AddProcedure(c, f1, 1, 1, f2, minc or 1, maxc or 99)
+    end
+  end
+  if not Auxiliary.NonTuner and Synchro and Synchro.NonTuner then
+    Auxiliary.NonTuner = Synchro.NonTuner
+  end
+  if not Auxiliary.EnablePendulumAttribute and Pendulum and Pendulum.AddProcedure then
+    Auxiliary.EnablePendulumAttribute = Pendulum.AddProcedure
+  end
+  if not Auxiliary.AddContactFusionProcedure and Fusion and Fusion.AddContactProc then
+    Auxiliary.AddContactFusionProcedure = Fusion.AddContactProc
+  end
+  if not Auxiliary.NecroValleyFilter then
+    Auxiliary.NecroValleyFilter = function(f)
+      return function(target, ...)
+        return target and not target:IsHasEffect(EFFECT_NECRO_VALLEY) and (not f or f(target, ...))
+      end
+    end
+  end
+end
+`;
+
+  async function loadCoreLuaLibraries(duel) {
+    await ocgCore.loadScript(duel, 'constant.lua', luaMemoryCache.get('constant.lua') || '');
+    await ocgCore.loadScript(duel, 'utility.lua', luaMemoryCache.get('utility.lua') || '');
+    await ocgCore.loadScript(duel, 'ygopro1_compat.lua', YGOPRO1_COMPAT_LUA);
   }
 
   async function preloadDuelScripts(deckObj, onProgress) {
@@ -5013,8 +5085,7 @@
       activeDuelHandle = duel;
 
       // 載入核心規則常數與展開程序庫
-      await ocgCore.loadScript(duel, 'constant.lua', luaMemoryCache.get('constant.lua') || '');
-      await ocgCore.loadScript(duel, 'utility.lua', luaMemoryCache.get('utility.lua') || '');
+      await loadCoreLuaLibraries(duel);
 
       const expandIds = (pool) => {
         const ids = [];
@@ -5542,8 +5613,7 @@
       }
       activeDuelHandle = duel;
 
-      await ocgCore.loadScript(duel, 'constant.lua', luaMemoryCache.get('constant.lua') || '');
-      await ocgCore.loadScript(duel, 'utility.lua', luaMemoryCache.get('utility.lua') || '');
+      await loadCoreLuaLibraries(duel);
 
       const expandIds = (pool) => {
         const ids = [];

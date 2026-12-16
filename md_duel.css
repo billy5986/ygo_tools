@@ -1530,17 +1530,20 @@
 .mdd-modal-backdrop.is-vs-loading-screen {
   background: radial-gradient(circle at 50% 40%, #10244a 0%, #070e1f 58%, #03060f 100%);
   backdrop-filter: none;
-  padding: 1.2rem;
+  padding: clamp(0.55rem, 2.5vh, 1.2rem) clamp(0.7rem, 2.5vw, 1.2rem);
+  overflow-y: auto;
+  align-items: safe center;
 }
 
 /* Master Duel 滿版 VS 對戰進場 Loading 頁面 */
 .mdd-vs-loading {
   width: 100%;
   max-width: 880px;
+  margin: auto 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 1.35rem;
+  gap: clamp(0.65rem, 2.4vh, 1.35rem);
 }
 
 .mdd-vs-header-tag {
@@ -1741,15 +1744,64 @@
   text-align: center;
 }
 
-@media (max-width: 760px) {
+/* 矮橫螢幕／小視窗／手機直式自動旋轉橫屏：維持左右並排並等比縮小，絕不上下截斷 */
+@media (max-width: 860px), (max-height: 520px), (orientation: portrait) {
+  .mdd-vs-stage {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0.65rem;
+  }
+
+  .mdd-vs-fighter {
+    padding: 0.65rem 0.78rem;
+    gap: 0.62rem;
+    border-radius: 12px;
+  }
+
+  .mdd-vs-cover {
+    width: clamp(44px, 11vmin, 58px);
+  }
+
+  .mdd-vs-name {
+    font-size: 0.96rem;
+  }
+
+  .mdd-vs-deck {
+    font-size: 0.72rem;
+  }
+
+  .mdd-vs-role {
+    font-size: 0.62rem;
+  }
+
+  .mdd-vs-pill {
+    padding: 1px 6px;
+    font-size: 0.62rem;
+  }
+
+  .mdd-vs-letters {
+    font-size: 1.55rem;
+    padding: 0 0.2rem;
+  }
+
+  .mdd-vs-bar-track {
+    height: 9px;
+  }
+}
+
+/* 僅非旋轉之極窄視窗（寬 ≤ 460px 且非直式手機旋轉）才改為上下堆疊 */
+@media (max-width: 460px) and (orientation: landscape) {
   .mdd-vs-stage {
     grid-template-columns: 1fr;
-    gap: 0.6rem;
+    gap: 0.5rem;
   }
 
   .mdd-vs-center {
-    width: 60px;
-    height: 60px;
+    justify-self: center;
+    height: auto;
+  }
+
+  .mdd-vs-letters {
+    font-size: 1.35rem;
   }
 
   .mdd-vs-fighter.is-ai {
@@ -1821,8 +1873,8 @@
 }
 
 /* 開局擲硬幣 */
-.mdd-coin-modal {
-  max-width: 460px;
+.mdd-modal.mdd-coin-modal {
+  max-width: min(460px, 92%);
 }
 
 .mdd-coin-body {
@@ -1830,18 +1882,20 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 0.9rem;
-  padding: 1.4rem 1.2rem;
+  gap: clamp(0.45rem, 2.2vmin, 0.9rem);
+  padding: clamp(0.65rem, 3vmin, 1.4rem) 1.2rem;
 }
 
 .mdd-coin-circle {
-  width: 84px;
-  height: 84px;
+  width: clamp(58px, 20vmin, 84px);
+  height: clamp(58px, 20vmin, 84px);
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 1.25rem;
+  font-size: clamp(0.95rem, 3.2vmin, 1.25rem);
   font-weight: 900;
   box-shadow: 0 0 28px rgba(251, 191, 36, 0.55);
 }
@@ -1910,6 +1964,18 @@
   border-color: #fbbf24;
   background: rgba(14, 165, 233, 0.3);
   transform: translateY(-2px);
+}
+
+.mdd-slot-pick.is-picked {
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.24);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
+  cursor: pointer;
+}
+
+.mdd-slot-pick.is-picked:hover {
+  border-color: #f87171;
+  background: rgba(248, 113, 113, 0.22);
 }
 
 .mdd-slot-pick.is-off {
@@ -4208,13 +4274,14 @@
   }
 }
 
-/* ---------- 4. 王牌怪獸登場 Cut-In（正向大純卡圖 ＋ 正向左右黑邊橫幅，無斜切、無文字） ---------- */
+/* ---------- 4. 王牌怪獸登場 Cut-In（斜切橫幅＋斜切外框，內部純卡圖維持正向不變形） ---------- */
 .mdd-cutin-stage {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   pointer-events: none;
   z-index: 46;
 }
@@ -4225,7 +4292,7 @@
 
 .mdd-cutin-band {
   position: relative;
-  width: 100%;
+  width: 108%;
   height: min(330px, 56%);
   display: flex;
   align-items: center;
@@ -4233,8 +4300,9 @@
   overflow: hidden;
   border-top: 2.5px solid var(--cutin-accent, #fbbf24);
   border-bottom: 2.5px solid var(--cutin-accent, #fbbf24);
-  background: linear-gradient(90deg, rgba(2, 6, 23, 0.92) 0%, rgba(8, 15, 32, 0.96) 24%, rgba(15, 23, 42, 0.98) 50%, rgba(8, 15, 32, 0.96) 76%, rgba(2, 6, 23, 0.92) 100%);
+  background: linear-gradient(90deg, rgba(2, 6, 23, 0.92) 0%, rgba(8, 15, 32, 0.96) 24%, rgba(15, 23, 42, 0.98) 50%, rgba(8, 15, 32, 0.96) 76%, rgba(2, 6, 23, 0.92) 92%);
   box-shadow: 0 0 40px var(--cutin-glow, rgba(251, 191, 36, 0.62)), inset 0 0 42px var(--cutin-glow, rgba(251, 191, 36, 0.22));
+  transform: skewY(-2deg);
   animation: mddCutinBandOpen 1.08s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
@@ -4281,7 +4349,7 @@
   animation: mddCutinSpeedLines 0.55s linear infinite;
 }
 
-/* 正向大純卡圖（鑲嵌於正向左右黑邊橫幅中央，無斜切、無卡框與文字） */
+/* 斜切外框（卡圖外圍左右斜切設計感，內部純卡圖反向校正維持正向無歪斜） */
 .mdd-cutin-art-frame {
   position: relative;
   z-index: 2;
@@ -4289,9 +4357,10 @@
   width: auto;
   aspect-ratio: 1 / 1;
   overflow: hidden;
-  border-left: 2px solid var(--cutin-accent, #fbbf24);
-  border-right: 2px solid var(--cutin-accent, #fbbf24);
+  border-left: 2.5px solid var(--cutin-accent, #fbbf24);
+  border-right: 2.5px solid var(--cutin-accent, #fbbf24);
   box-shadow: 0 0 42px var(--cutin-glow, rgba(251, 191, 36, 0.78));
+  transform: skewX(-10deg);
   animation: mddCutinArtZoom 1.08s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
@@ -4300,6 +4369,10 @@
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.mdd-cutin-art-frame .mdd-cutin-art-img {
+  transform: skewX(10deg) skewY(2deg) scale(1.24);
 }
 
 /* 若 YGOPRODeck 純圖無法載入（如最新 OCG 獨佔卡），以完整卡圖精準裁切出「純插畫區」，隱藏卡框與文字區 */
@@ -4313,6 +4386,11 @@
   object-fit: fill;
 }
 
+.mdd-cutin-art-frame .mdd-cutin-art-img.is-frame-crop {
+  transform: skewX(10deg) skewY(2deg) scale(1.24);
+  transform-origin: center center;
+}
+
 .mdd-cutin-shine {
   position: absolute;
   inset: 0;
@@ -4323,43 +4401,43 @@
 @keyframes mddCutinBandOpen {
   0% {
     opacity: 0;
-    transform: scaleY(0.12);
+    transform: skewY(-2deg) scaleY(0.12);
   }
 
   16% {
     opacity: 1;
-    transform: scaleY(1.02);
+    transform: skewY(-2deg) scaleY(1.02);
   }
 
   80% {
     opacity: 1;
-    transform: scaleY(1);
+    transform: skewY(-2deg) scaleY(1);
   }
 
   100% {
     opacity: 0;
-    transform: scaleY(0.1);
+    transform: skewY(-2deg) scaleY(0.1);
   }
 }
 
 @keyframes mddCutinArtZoom {
   0% {
-    transform: scale(1.16);
+    transform: skewX(-10deg) scale(1.16);
     opacity: 0;
   }
 
   18% {
-    transform: scale(1);
+    transform: skewX(-10deg) scale(1);
     opacity: 1;
   }
 
   80% {
-    transform: scale(1.03);
+    transform: skewX(-10deg) scale(1.03);
     opacity: 1;
   }
 
   100% {
-    transform: scale(1.09);
+    transform: skewX(-10deg) scale(1.09);
     opacity: 0;
   }
 }
@@ -5168,4 +5246,347 @@
   padding: 0.65rem 1rem;
   border-top: 1px solid rgba(51, 65, 85, 0.75);
   background: rgba(10, 18, 36, 0.92);
+}
+
+/* ================= 1. 連鎖對象高亮 & 連鎖確認彈窗指定對象橫列 ================= */
+.mdd-card.is-targeted .mdd-card-frame {
+  box-shadow: 0 0 0 2.5px #fb923c, 0 0 18px rgba(249, 115, 22, 0.92) !important;
+  animation: mddTargetPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes mddTargetPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px #fb923c, 0 0 14px rgba(249, 115, 22, 0.75);
+  }
+  50% {
+    box-shadow: 0 0 0 3.5px #fde047, 0 0 24px rgba(249, 115, 22, 1);
+  }
+}
+
+.mdd-tag.tag-target {
+  top: 2px;
+  right: 2px;
+  left: auto;
+  background: linear-gradient(135deg, rgba(234, 88, 12, 0.96), rgba(185, 28, 28, 0.96));
+  color: #fff7ed;
+  border: 1px solid rgba(254, 215, 170, 0.85);
+  box-shadow: 0 0 10px rgba(234, 88, 12, 0.8);
+  font-weight: 900;
+  z-index: 6;
+}
+
+.mdd-chain-targets-box {
+  margin-bottom: 0.65rem;
+  padding: 0.55rem 0.72rem;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(154, 52, 18, 0.34), rgba(15, 23, 42, 0.92));
+  border: 1px solid rgba(251, 146, 60, 0.65);
+  box-shadow: 0 0 18px rgba(234, 88, 12, 0.22);
+}
+
+.mdd-chain-targets-head {
+  font-size: 0.76rem;
+  font-weight: 900;
+  color: #fed7aa;
+  margin-bottom: 0.45rem;
+  letter-spacing: 0.02em;
+}
+
+.mdd-chain-targets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.mdd-target-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.6rem 0.35rem 0.38rem;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid rgba(251, 146, 60, 0.55);
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.mdd-target-chip.is-self-target {
+  border-color: rgba(250, 204, 21, 0.85);
+  background: linear-gradient(135deg, rgba(120, 53, 15, 0.42), rgba(15, 23, 42, 0.94));
+}
+
+.mdd-target-chip:hover,
+.mdd-target-chip.is-inspecting {
+  transform: translateY(-1px);
+  border-color: #fde047;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.45);
+}
+
+.mdd-target-chip-thumb {
+  width: 34px;
+  aspect-ratio: 59 / 86;
+  border-radius: 4px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.mdd-target-chip-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mdd-target-chip-zone {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #fde047;
+}
+
+.mdd-target-chip-info strong {
+  font-size: 0.8rem;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+.mdd-chain-row-tgt {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fdba74;
+}
+
+/* ================= 2. 生效中自肅 / 殘存效果 HUD 按鈕與檢視彈窗 ================= */
+.mdd-hints-hud-btn {
+  padding: 0.24rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #fef08a;
+  background: rgba(113, 63, 18, 0.78);
+  border: 1.5px solid rgba(250, 204, 21, 0.65);
+  box-shadow: 0 0 12px rgba(234, 179, 8, 0.25);
+  white-space: nowrap;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.mdd-hints-hud-btn.has-self-lock {
+  color: #fecdd3;
+  background: rgba(136, 19, 55, 0.82);
+  border-color: rgba(251, 113, 133, 0.78);
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.35);
+}
+
+.mdd-hints-hud-btn:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+
+#mddHintsModal.mdd-modal-backdrop {
+  z-index: 3362;
+}
+
+.mdd-modal.mdd-hints-modal {
+  max-width: min(540px, 94%);
+}
+
+.mdd-hint-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.mdd-hint-row:hover {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.mdd-hint-thumb {
+  width: 42px;
+  aspect-ratio: 59 / 86;
+  object-fit: cover;
+  border-radius: 5px;
+  flex-shrink: 0;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+}
+
+.mdd-hint-icon {
+  width: 42px;
+  height: 54px;
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  background: rgba(30, 41, 59, 0.9);
+  flex-shrink: 0;
+}
+
+.mdd-hint-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.mdd-hint-top {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.mdd-hint-top strong {
+  font-size: 0.84rem;
+  color: #f8fafc;
+}
+
+.mdd-chain-who-tag.who-both {
+  background: rgba(168, 85, 247, 0.25);
+  color: #e9d5ff;
+  border: 1px solid rgba(192, 132, 252, 0.5);
+}
+
+.mdd-hint-desc {
+  font-size: 0.78rem;
+  line-height: 1.48;
+  color: #fde68a;
+}
+
+/* ================= 3. 手動排序彈窗 (SORT_CARD / SORT_CHAIN) ================= */
+.mdd-sort-tile {
+  cursor: pointer;
+}
+
+.mdd-sort-tile.is-swap-src {
+  border-color: #facc15 !important;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.55), 0 0 18px rgba(250, 204, 21, 0.35);
+  background: rgba(250, 204, 21, 0.14);
+}
+
+.mdd-sort-ctrl-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  margin-top: 0.3rem;
+}
+
+.mdd-sort-mv-btn {
+  flex: 1;
+  padding: 0.22rem 0.35rem;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.16);
+  color: #e0f2fe;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.mdd-sort-mv-btn:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.36);
+}
+
+.mdd-sort-mv-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* ================= 4. 移除指示物選卡彈窗 (SELECT_COUNTER) ================= */
+.mdd-counter-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.52rem 0.72rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  transition: border-color 0.14s ease;
+}
+
+.mdd-counter-row.has-alloc {
+  border-color: rgba(250, 204, 21, 0.72);
+  background: linear-gradient(135deg, rgba(113, 63, 18, 0.28), rgba(15, 23, 42, 0.92));
+}
+
+.mdd-counter-thumb {
+  width: 40px;
+  aspect-ratio: 59 / 86;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.mdd-counter-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mdd-counter-info strong {
+  font-size: 0.84rem;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mdd-counter-info span {
+  font-size: 0.73rem;
+  color: #94a3b8;
+}
+
+.mdd-counter-stepper {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.mdd-counter-step-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.2);
+  color: #f0f9ff;
+  font-size: 0.95rem;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mdd-counter-step-btn:hover:not(:disabled) {
+  background: rgba(14, 165, 233, 0.4);
+}
+
+.mdd-counter-step-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.mdd-counter-val {
+  min-width: 24px;
+  text-align: center;
+  font-size: 0.95rem;
+  font-weight: 900;
+  color: #fde047;
+  font-variant-numeric: tabular-nums;
 }

@@ -1322,7 +1322,7 @@ body {
   box-shadow: var(--shadow-lg);
 }
 
-.card-inspector > * {
+.card-inspector>* {
   flex-shrink: 0;
 }
 
@@ -2372,6 +2372,11 @@ body {
   pointer-events: auto;
 }
 
+/* 自選牌組代表圖示彈窗可由「線上對戰房間」(z-index: 3450) 開啟，需高於房間覆蓋層 */
+#deckCoverPickerModal.deck-modal-overlay {
+  z-index: 3600;
+}
+
 .deck-modal-dialog {
   background: #1e293b;
   border: 1px solid #334155;
@@ -2957,7 +2962,7 @@ body {
   inset: 0;
   background: rgba(0, 0, 0, 0.85);
   backdrop-filter: blur(8px);
-  z-index: 300;
+  z-index: 380;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3005,7 +3010,7 @@ body {
   bottom: 2rem;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 400;
+  z-index: 5000;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;

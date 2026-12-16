@@ -106,6 +106,7 @@
   let currentPrompt = null;
   let floatingMenuInstId = null;
   let centerPhaseMenuOpen = false;
+  let hintsModalOpen = false;
   let zoneViewer = null;
 
   // 線上房間多人連線與即時觀戰上下文
@@ -512,7 +513,7 @@
     return null;
   }
 
-  function extractBalancedCallBlocks(luaText, funcPattern) {
+  function extractBalancedCallBlocks(luaText, funcPattern, cardCode = 0) {
     const blocks = [];
     const re = new RegExp(funcPattern + '\\s*\\(', 'g');
     let m;
@@ -528,18 +529,228 @@
         pos++;
       }
       const callStr = luaText.slice(m.index, pos);
-      const afterStr = luaText.slice(pos, Math.min(luaText.length, pos + 450));
+      const beforeStr = luaText.slice(Math.max(0, m.index - 750), m.index);
+      const afterStr = luaText.slice(pos, Math.min(luaText.length, pos + 950));
       const ids = [];
-      const idRe = /Stringid\s*\(\s*id\s*,\s*(\d+)\s*\)/g;
+      const idRe = /Stringid\s*\(\s*(id|\d+)\s*,\s*(\d+)\s*\)/g;
       let im;
       while ((im = idRe.exec(callStr)) !== null) {
-        ids.push(Number(im[1]));
+        const ref = im[1];
+        if (ref === 'id' || (cardCode > 0 && Number(ref) === Number(cardCode))) {
+          ids.push(Number(im[2]));
+        }
       }
       if (ids.length > 0) {
-        blocks.push({ ids, callStr, afterStr, startPos: m.index });
+        const isOneBased = /SelectEffect|SelectFromOptions/.test(callStr);
+        blocks.push({ ids, callStr, beforeStr, afterStr, startPos: m.index, isOneBased });
       }
     }
     return blocks;
+  }
+
+  function describeLuaBranchSemantics(branchText, sharedText, beforeLua) {
+    // 展開分支內引用到的區域變數定義（如 g1 / g2 / b1 / b2）
+    let expanded = branchText || '';
+    const refVars = new Set();
+    const varRe = /\b([a-zA-Z_]\w*)\b/g;
+    let vm;
+    while ((vm = varRe.exec(expanded)) !== null) {
+      const name = vm[1];
+      if (!['if', 'then', 'else', 'elseif', 'end', 'and', 'or', 'not', 'local', 'return', 'nil', 'true', 'false', 'Duel', 'Card', 'Effect', 'Group', 'aux', 'tp', 'op', 'sg', 'tc', 'e', 'c', 'eg', 'ep', 'ev', 're', 'r', 'rp'].includes(name)) {
+        refVars.add(name);
+      }
+    }
+    const beforeLines = String(beforeLua || '').split(/\r?\n/);
+    const extraDefs = [];
+    for (let pass = 0; pass < 2; pass++) {
+      for (const line of beforeLines) {
+        const dm = line.match(/\blocal\s+([a-zA-Z_]\w*)\s*=(.+)$/);
+        if (dm && refVars.has(dm[1])) {
+          const rhs = dm[2];
+          extraDefs.push(rhs);
+          let vm2;
+          while ((vm2 = varRe.exec(rhs)) !== null) {
+            if (vm2[1].length <= 6) refVars.add(vm2[1]);
+          }
+        }
+      }
+    }
+    const ownCtx = `${expanded}\n${extraDefs.join('\n')}`;
+    const fullCtx = `${ownCtx}\n${sharedText || ''}`;
+
+    // 1. 判定目標區域（優先採用分支專屬語境，其次共用尾段）
+    const detectLoc = (src) => {
+      const hasRand = /RandomSelect/i.test(src);
+      const locs = [];
+      if (/LOCATION_ONFIELD/i.test(src)) locs.push({ tw: '場上', cn: '场上', key: 'onfield' });
+      if (/LOCATION_MZONE/i.test(src)) locs.push({ tw: '怪獸區', cn: '怪兽区', key: 'mzone' });
+      if (/LOCATION_SZONE/i.test(src)) locs.push({ tw: '魔陷區', cn: '魔陷区', key: 'szone' });
+      if (/LOCATION_FZONE/i.test(src)) locs.push({ tw: '場地區', cn: '场地区', key: 'fzone' });
+      if (/LOCATION_PZONE/i.test(src)) locs.push({ tw: '靈擺區', cn: '灵摆区', key: 'pzone' });
+      if (/LOCATION_HAND/i.test(src)) locs.push({ tw: hasRand ? '手牌（隨機）' : '手牌', cn: hasRand ? '手卡（随机）' : '手卡', key: 'hand', hasRand });
+      if (/LOCATION_GRAVE/i.test(src)) locs.push({ tw: '墓地', cn: '墓地', key: 'grave' });
+      if (/LOCATION_DECK/i.test(src)) locs.push({ tw: '牌組', cn: '卡组', key: 'deck' });
+      if (/LOCATION_EXTRA/i.test(src)) locs.push({ tw: '額外牌組', cn: '额外卡组', key: 'extra' });
+      if (/LOCATION_REMOVED/i.test(src)) locs.push({ tw: '除外區', cn: '除外区', key: 'removed' });
+      return { locs, hasRand };
+    };
+    const locInfo = detectLoc(ownCtx);
+    const hasOwnLoc = locInfo.locs.length > 0;
+    const finalLocs = hasOwnLoc ? locInfo.locs : detectLoc(fullCtx).locs;
+    const isRand = locInfo.hasRand || /RandomSelect/i.test(ownCtx);
+
+    // 2. 判定我方／對方／雙方（檢查 tp, selfLoc, oppLoc 結構）
+    let sideTw = '';
+    let sideCn = '';
+    const locArgMatch = ownCtx.match(/,\s*tp\s*,\s*([^,)\n]+)\s*,\s*([^,)\n]+)/);
+    if (locArgMatch) {
+      const sArg = locArgMatch[1].trim();
+      const oArg = locArgMatch[2].trim();
+      const selfNonZero = sArg !== '0' && /LOCATION_/i.test(sArg);
+      const oppNonZero = oArg !== '0' && /LOCATION_/i.test(oArg);
+      if (selfNonZero && oppNonZero) { sideTw = '雙方'; sideCn = '双方'; }
+      else if (oppNonZero) { sideTw = '對方'; sideCn = '对方'; }
+      else if (selfNonZero) { sideTw = '我方'; sideCn = '我方'; }
+    } else if (/1\s*-\s*tp/.test(ownCtx)) {
+      sideTw = '對方'; sideCn = '对方';
+    }
+
+    // 3. 判定核心動作（先查分支本身，再查共用尾段）
+    const detectAction = (src) => {
+      if (/Duel\.Destroy|HINTMSG_DESTROY/i.test(src)) return { tw: '破壞', cn: '破坏', verbFirst: true };
+      if (/Duel\.Remove|HINTMSG_REMOVE/i.test(src)) {
+        const fd = /POS_FACEDOWN/i.test(src);
+        return { tw: fd ? '裡側除外' : '除外', cn: fd ? '里侧除外' : '除外', verbFirst: true };
+      }
+      if (/Duel\.SendtoDeck|HINTMSG_TODECK/i.test(src)) {
+        if (/SEQ_DECKTOP/i.test(src)) return { tw: '放回牌組最上面', cn: '放回卡组最上面', verbFirst: false };
+        if (/SEQ_DECKBOTTOM/i.test(src)) return { tw: '放回牌組最下面', cn: '放回卡组最下面', verbFirst: false };
+        return { tw: '送回牌組', cn: '送回卡组', verbFirst: true };
+      }
+      if (/Duel\.SendtoHand|HINTMSG_ATOHAND|HINTMSG_RTOHAND/i.test(src)) {
+        if (/LOCATION_DECK/i.test(src)) return { tw: '從牌組加入手牌', cn: '从卡组加入手卡', verbFirst: false };
+        if (/LOCATION_GRAVE/i.test(src)) return { tw: '從墓地加入手牌', cn: '从墓地加入手卡', verbFirst: false };
+        return { tw: '加入手牌／返回手牌', cn: '加入手卡／返回手卡', verbFirst: true };
+      }
+      if (/Duel\.SendtoGrave|HINTMSG_TOGRAVE/i.test(src)) return { tw: '送去墓地', cn: '送去墓地', verbFirst: true };
+      if (/Duel\.SpecialSummon|HINTMSG_SPSUMMON/i.test(src)) return { tw: '特殊召喚', cn: '特殊召唤', verbFirst: true };
+      if (/Duel\.SSet|HINTMSG_SET/i.test(src)) return { tw: '覆蓋至場上', cn: '盖放至场上', verbFirst: true };
+      if (/Duel\.Draw/i.test(src)) return { tw: '抽牌', cn: '抽卡', verbFirst: false };
+      if (/Duel\.Recover/i.test(src)) return { tw: '回復基本分', cn: '回复基本分', verbFirst: false };
+      if (/Duel\.Damage/i.test(src)) return { tw: '給予傷害', cn: '给予伤害', verbFirst: false };
+      if (/Duel\.Overlay/i.test(src)) return { tw: '疊放為超量素材', cn: '叠放为超量素材', verbFirst: true };
+      if (/Duel\.Equip|HINTMSG_EQUIP/i.test(src)) return { tw: '作為裝備卡裝備', cn: '作为装备卡装备', verbFirst: true };
+      if (/Duel\.GetControl|HINTMSG_CONTROL/i.test(src)) return { tw: '獲得控制權', cn: '获得控制权', verbFirst: true };
+      if (/Duel\.ChangePosition/i.test(src)) return { tw: '變更表示形式', cn: '变更表示形式', verbFirst: true };
+      if (/Duel\.Release|HINTMSG_RELEASE/i.test(src)) return { tw: '解放', cn: '解放', verbFirst: true };
+      if (/Duel\.Negate|EFFECT_DISABLE/i.test(src)) return { tw: '無效效果', cn: '无效效果', verbFirst: true };
+      if (/AddCounter/i.test(src)) return { tw: '放置指示物', cn: '放置指示物', verbFirst: false };
+      if (/RemoveCounter/i.test(src)) return { tw: '移除指示物', cn: '移除指示物', verbFirst: false };
+      if (/UPDATE_ATTACK/i.test(src)) return { tw: '攻擊力變化', cn: '攻击力变化', verbFirst: false };
+      if (/UPDATE_DEFENSE/i.test(src)) return { tw: '守備力變化', cn: '守备力变化', verbFirst: false };
+      if (/UPDATE_LEVEL/i.test(src)) return { tw: '等級變化', cn: '等级变化', verbFirst: false };
+      if (/SkipPhase/i.test(src)) return { tw: '跳過階段', cn: '跳过阶段', verbFirst: false };
+      return null;
+    };
+    const act = detectAction(ownCtx) || detectAction(fullCtx);
+
+    const locTw = finalLocs.map(l => l.tw).join('・');
+    const locCn = finalLocs.map(l => l.cn).join('・');
+
+    if (act && locTw) {
+      if (isRand && act.verbFirst) {
+        const cleanLocTw = locTw.replace('（隨機）', '');
+        const cleanLocCn = locCn.replace('（随机）', '');
+        return {
+          tw: `隨機${act.tw}${sideTw}${cleanLocTw}的卡片`,
+          cn: `随机${act.cn}${sideCn}${cleanLocCn}的卡片`
+        };
+      }
+      if (act.verbFirst) {
+        return {
+          tw: `${act.tw}${sideTw}${locTw}的卡片`,
+          cn: `${act.cn}${sideCn}${locCn}的卡片`
+        };
+      }
+      return {
+        tw: `${sideTw}${locTw}：${act.tw}`,
+        cn: `${sideCn}${locCn}：${act.cn}`
+      };
+    }
+    if (act) return { tw: `${sideTw}${act.tw}`, cn: `${sideCn}${act.cn}` };
+    if (locTw) return { tw: `選擇${sideTw}${locTw}的卡片`, cn: `选择${sideCn}${locCn}的卡片` };
+    return null;
+  }
+
+  function inferOptionsFromLuaBranches(ids, callStr, beforeLua, afterLua, isOneBased) {
+    if (!Array.isArray(ids) || ids.length < 2) return null;
+    // 1. 解析呼叫參數內的條件（如 {b1, aux.Stringid(id, 2)}）
+    const condByIdx = new Map();
+    const pairRe = /\{\s*([^,{}]+?)\s*,\s*(?:aux\.)?Stringid\s*\(\s*(?:id|\d+)\s*,\s*(\d+)\s*\)/g;
+    let pm;
+    while ((pm = pairRe.exec(callStr)) !== null) {
+      condByIdx.set(Number(pm[2]), pm[1].trim());
+    }
+
+    // 2. 切出 if op==... / elseif op==... 各分支與其後的共用尾段
+    const branchCodeByNum = new Map();
+    const branchRe = /(?:if|elseif)\s+[a-zA-Z_]\w*\s*==\s*(\d+)\s+then\b/g;
+    const markers = [];
+    let bm;
+    while ((bm = branchRe.exec(afterLua)) !== null) {
+      markers.push({ num: Number(bm[1]), start: bm.index + bm[0].length, headerStart: bm.index });
+    }
+    let sharedAfter = '';
+    if (markers.length > 0) {
+      for (let i = 0; i < markers.length; i++) {
+        const segStart = markers[i].start;
+        const segEnd = (i + 1 < markers.length) ? markers[i + 1].headerStart : afterLua.length;
+        let seg = afterLua.slice(segStart, segEnd);
+        if (i === markers.length - 1) {
+          // 切出最後分支結尾的 end（若後方還有共用處置如 Duel.Destroy(sg, ...)）
+          const endMatch = seg.match(/\n\s*end\b/);
+          if (endMatch) {
+            sharedAfter = seg.slice(endMatch.index + endMatch[0].length, endMatch.index + endMatch[0].length + 260);
+            seg = seg.slice(0, endMatch.index);
+          }
+        }
+        branchCodeByNum.set(markers[i].num, seg);
+      }
+      // 處理雙選項 if op==0 then ... else ... end 的 else 分支
+      if (markers.length === 1 && ids.length === 2) {
+        const onlyNum = markers[0].num;
+        const fullSeg = branchCodeByNum.get(onlyNum) || '';
+        const elseMatch = fullSeg.match(/\belse\b/);
+        if (elseMatch) {
+          branchCodeByNum.set(onlyNum, fullSeg.slice(0, elseMatch.index));
+          const otherNum = isOneBased ? (onlyNum === 1 ? 2 : 1) : (onlyNum === 0 ? 1 : 0);
+          branchCodeByNum.set(otherNum, fullSeg.slice(elseMatch.index + 4));
+        }
+      }
+    }
+
+    const out = [];
+    let matchedCount = 0;
+    for (let k = 0; k < ids.length; k++) {
+      const idx = ids[k];
+      const opVal = isOneBased ? (k + 1) : k;
+      const condPart = condByIdx.get(idx) || '';
+      const brPart = branchCodeByNum.get(opVal) || '';
+      const combinedBranch = `${condPart ? `local _cond = ${condPart}\n` : ''}${brPart}`;
+      const sem = describeLuaBranchSemantics(combinedBranch, sharedAfter, beforeLua);
+      if (sem) {
+        matchedCount++;
+        out.push(sem);
+      } else {
+        out.push(null);
+      }
+    }
+    if (matchedCount === ids.length) {
+      // 確保所有標籤不完全重複；若完全相同則視為無法區分
+      const uniq = new Set(out.map(x => x.tw));
+      if (uniq.size >= 2) return out;
+    }
+    return null;
   }
 
   function inferInlineOptionPairs(idsCount, afterLua, fullCnDesc, fullTwDesc) {
@@ -571,6 +782,12 @@
         return [
           { tw: '表側攻擊表示', cn: '表侧攻击表示' },
           { tw: '裡側守備表示', cn: '里侧守备表示' }
+        ];
+      }
+      if (/POS_FACEUP_ATTACK/i.test(afterLua) && /POS_FACEUP_DEFENSE/i.test(afterLua)) {
+        return [
+          { tw: '表側攻擊表示', cn: '表侧攻击表示' },
+          { tw: '表側守備表示', cn: '表侧守备表示' }
         ];
       }
       const quotePairTw = fullTwDesc.match(/「([^」]+)」或「([^」]+)」/);
@@ -616,6 +833,55 @@
       }
     }
     return { isNormalMonster: false, summonReq: '', optBanners: [], headerNotes: [], clauses };
+  }
+
+  function extractClientHintRestriction(effectBlock, meta) {
+    const descTw = meta ? `${meta.zh_tw.pdesc || ''}\n${meta.zh_tw.desc || ''}` : '';
+    const descCn = meta ? `${meta.zh_cn.pdesc || ''}\n${meta.zh_cn.desc || ''}` : '';
+    const splitSentences = (txt) => String(txt || '')
+      .split(/[。\r\n]+/)
+      .map(s => s.replace(/^[①②③④⑤⑥⑦⑧⑨⑩●]\s*[：:]?\s*/, '').trim())
+      .filter(Boolean);
+    const sentsTw = splitSentences(descTw);
+    const sentsCn = splitSentences(descCn);
+    const wantSp = /CANNOT_SPECIAL_SUMMON/i.test(effectBlock);
+    const wantAct = /CANNOT_ACTIVATE/i.test(effectBlock);
+    const wantHand = /CANNOT_TO_HAND|CANNOT_DRAW/i.test(effectBlock);
+    const wantAtk = /CANNOT_ATTACK/i.test(effectBlock);
+    const wantRem = /TO_GRAVE_REDIRECT/i.test(effectBlock);
+    const wantNextTurn = /RESET_SELF_TURN|reset_count/i.test(effectBlock);
+    const wantAllDuel = !/RESET_PHASE/i.test(effectBlock);
+
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (let i = 0; i < sentsCn.length; i++) {
+      const s = sentsCn[i];
+      if (!/(不能|只能|不可|无法|除外|直到.*结束|这次决斗中|这个回合)/.test(s)) continue;
+      let sc = 1;
+      if (wantSp && /特殊召唤/.test(s)) sc += 6;
+      if (wantAct && /发动/.test(s)) sc += 6;
+      if (wantHand && /(加入手卡|抽卡)/.test(s)) sc += 6;
+      if (wantAtk && /攻击/.test(s)) sc += 6;
+      if (wantRem && /除外/.test(s)) sc += 6;
+      if (wantAllDuel && /这次决斗中/.test(s)) sc += 5;
+      if (wantNextTurn && /下次.*回合/.test(s)) sc += 4;
+      if (/^(?:这个效果的?发动后|这张卡.*发动后|发动后|这个回合|直到|这次决斗中|只要)/.test(s)) sc += 2;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      const tw = sentsTw[bestIdx] || toLang(sentsCn[bestIdx]);
+      const cn = sentsCn[bestIdx];
+      return { tw, cn };
+    }
+    if (wantSp) return { tw: '特殊召喚限制適用中', cn: '特殊召唤限制适用中' };
+    if (wantAct) return { tw: '效果發動限制適用中', cn: '效果发动限制适用中' };
+    if (wantHand) return { tw: '檢索／抽牌限制適用中', cn: '检索／抽卡限制适用中' };
+    if (wantAtk) return { tw: '攻擊限制適用中', cn: '攻击限制适用中' };
+    if (wantRem) return { tw: '送墓改為除外適用中', cn: '送墓改为除外适用中' };
+    return { tw: '卡片效果／自肅適用中', cn: '卡片效果／自肃适用中' };
   }
 
   function scoreLuaBlockAgainstClause(effectBlock, cnClauseBody, optKind, isPhaseEnd) {
@@ -713,8 +979,8 @@
     const fullDescCn = meta ? `${meta.zh_cn.pdesc || ''}\n${meta.zh_cn.desc || ''}` : '';
     const fullDescTw = meta ? `${meta.zh_tw.pdesc || ''}\n${meta.zh_tw.desc || ''}` : '';
 
-    // 1. 先跨行精準解析所有 Duel.SelectEffect(...) 與 Duel.SelectOption(...) 呼叫！
-    const optionBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectEffect|SelectOption)');
+    // 1. 先跨行精準解析所有 Duel.SelectEffect(...)、Duel.SelectOption(...) 與 aux.SelectFromOptions(...) 呼叫！
+    const optionBlocks = extractBalancedCallBlocks(luaText, '(?:Duel\\.(?:SelectEffect|SelectOption)|aux\\.SelectFromOptions)', code);
     let bulletCursor = 0;
     for (const blk of optionBlocks) {
       const uniqueIds = [...new Set(blk.ids)];
@@ -735,7 +1001,9 @@
           bulletCursor++;
         });
       } else {
-        const inferred = inferInlineOptionPairs(uniqueIds.length, blk.afterStr, fullDescCn, fullDescTw);
+        const inferred =
+          inferInlineOptionPairs(uniqueIds.length, blk.afterStr, fullDescCn, fullDescTw) ||
+          inferOptionsFromLuaBranches(uniqueIds, blk.callStr, blk.beforeStr, blk.afterStr, blk.isOneBased);
         if (inferred && inferred.length === uniqueIds.length) {
           uniqueIds.forEach((idx, k) => {
             if (!res.has(idx)) {
@@ -764,7 +1032,7 @@
     }
 
     // 2. 解析 Duel.SelectYesNo / SelectEffectYesNo
-    const yesNoBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectYesNo|SelectEffectYesNo)');
+    const yesNoBlocks = extractBalancedCallBlocks(luaText, 'Duel\\.(?:SelectYesNo|SelectEffectYesNo)', code);
     const thenCanTw = [];
     const thenCanCn = [];
     const reThenTw = /(?:那之後|此外)，?可以([^。]+)/g;
@@ -811,9 +1079,11 @@
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const regex = /Stringid\s*\(\s*id\s*,\s*(\d+)\s*\)/g;
+      const regex = /Stringid\s*\(\s*(?:id|\d+)\s*,\s*(\d+)\s*\)/g;
       let match;
       while ((match = regex.exec(line)) !== null) {
+        const refCodeMatch = match[0].match(/Stringid\s*\(\s*(\d+)\s*,/);
+        if (refCodeMatch && Number(refCodeMatch[1]) !== Number(code)) continue;
         const idx = Number(match[1]);
         if (res.has(idx)) continue;
 
@@ -829,7 +1099,7 @@
           }
         }
 
-        const isClientHint = /EFFECT_FLAG_CLIENT_HINT/.test(windowText);
+        const isClientHint = /EFFECT_FLAG_CLIENT_HINT|RegisterClientHint\s*\(/i.test(windowText);
         const isHintSelectMsg = /HINT_SELECTMSG/.test(line);
 
         if (!isClientHint && !isHintSelectMsg && /SetDescription/.test(line)) {
@@ -847,9 +1117,14 @@
             cn: hintPair ? `请选择卡片（${hintPair[1]}）` : '请选择要操作的卡片'
           });
         } else if (isClientHint) {
+          const hintContextBlock = /RegisterClientHint\s*\(/i.test(windowText)
+            ? lines.slice(Math.max(0, i - 14), Math.min(lines.length, i + 8)).join('\n')
+            : effectBlock;
+          const hintRestr = extractClientHintRestriction(hintContextBlock, meta);
           res.set(idx, {
-            tw: '卡片效果／自肅適用中',
-            cn: '卡片效果／自肃适用中'
+            tw: hintRestr.tw,
+            cn: hintRestr.cn,
+            isClientHint: true
           });
         } else {
           const hintPair = translateLuaCommentHint(nearestComment);
@@ -1181,6 +1456,87 @@
     };
   }
 
+  // 純 JS 版 OcgOpCode 求值器（與 ocgcore/index.js 完全等價，讓未載入 WASM 的 P2P 房客端也能本機精準過濾大範圍 ANNOUNCE_CARD 條件！）
+  const FALLBACK_OP = {
+    ADD: 0x4000000000000000n,
+    SUB: 0x4000000100000000n,
+    MUL: 0x4000000200000000n,
+    DIV: 0x4000000300000000n,
+    AND: 0x4000000400000000n,
+    OR: 0x4000000500000000n,
+    NEG: 0x4000000600000000n,
+    NOT: 0x4000000700000000n,
+    BAND: 0x4000000800000000n,
+    BOR: 0x4000000900000000n,
+    BNOT: 0x4000001000000000n,
+    BXOR: 0x4000001100000000n,
+    LSHIFT: 0x4000001200000000n,
+    RSHIFT: 0x4000001300000000n,
+    ALLOW_ALIASES: 0x4000001400000000n,
+    ALLOW_TOKENS: 0x4000001500000000n,
+    ISCODE: 0x4000010000000000n,
+    ISSETCARD: 0x4000010100000000n,
+    ISTYPE: 0x4000010200000000n,
+    ISRACE: 0x4000010300000000n,
+    ISATTRIBUTE: 0x4000010400000000n,
+    GETCODE: 0x4000010500000000n,
+    GETTYPE: 0x4000010700000000n,
+    GETRACE: 0x4000010800000000n,
+    GETATTRIBUTE: 0x4000010900000000n
+  };
+
+  function evalCardMatchesOpcode(cd, rawOpcodes) {
+    if (!cd || !Array.isArray(rawOpcodes) || rawOpcodes.length === 0) return true;
+    const stack = [];
+    let allowAliases = false;
+    let allowTokens = false;
+    for (const raw of rawOpcodes) {
+      const op = typeof raw === 'bigint' ? raw : BigInt(raw);
+      switch (op) {
+        case FALLBACK_OP.ADD: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a + b)); } break;
+        case FALLBACK_OP.SUB: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a - b)); } break;
+        case FALLBACK_OP.MUL: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a * b)); } break;
+        case FALLBACK_OP.DIV: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(b !== 0n ? BigInt.asIntN(64, a / b) : 0n); } break;
+        case FALLBACK_OP.AND: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(a !== 0n && b !== 0n ? 1n : 0n); } break;
+        case FALLBACK_OP.OR: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(a !== 0n || b !== 0n ? 1n : 0n); } break;
+        case FALLBACK_OP.NEG: if (stack.length >= 1) { stack.push(BigInt.asIntN(64, -stack.pop())); } break;
+        case FALLBACK_OP.NOT: if (stack.length >= 1) { stack.push(stack.pop() !== 0n ? 0n : 1n); } break;
+        case FALLBACK_OP.BAND: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a & b)); } break;
+        case FALLBACK_OP.BOR: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a | b)); } break;
+        case FALLBACK_OP.BNOT: if (stack.length >= 1) { stack.push(BigInt.asIntN(64, ~stack.pop())); } break;
+        case FALLBACK_OP.BXOR: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a ^ b)); } break;
+        case FALLBACK_OP.LSHIFT: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a << b)); } break;
+        case FALLBACK_OP.RSHIFT: if (stack.length >= 2) { const b = stack.pop(), a = stack.pop(); stack.push(BigInt.asIntN(64, a >> b)); } break;
+        case FALLBACK_OP.ALLOW_ALIASES: allowAliases = true; break;
+        case FALLBACK_OP.ALLOW_TOKENS: allowTokens = true; break;
+        case FALLBACK_OP.ISCODE: if (stack.length >= 1) { stack.push(BigInt(cd.code || 0) === stack.pop() ? 1n : 0n); } break;
+        case FALLBACK_OP.ISSETCARD: if (stack.length >= 1) {
+          const v = Number(stack.pop());
+          const lo = v & 0xfff;
+          const hi = v & 0xf000;
+          let hit = 0n;
+          for (const sc of (cd.setcodes || [])) {
+            if ((sc & 0xfff) === lo && (sc & 0xf000 & hi) === hi) { hit = 1n; break; }
+          }
+          stack.push(hit);
+        } break;
+        case FALLBACK_OP.ISTYPE: if (stack.length >= 1) { stack.push((BigInt(cd.type || 0) & stack.pop()) !== 0n ? 1n : 0n); } break;
+        case FALLBACK_OP.ISRACE: if (stack.length >= 1) { stack.push((BigInt(cd.race || 0n) & stack.pop()) !== 0n ? 1n : 0n); } break;
+        case FALLBACK_OP.ISATTRIBUTE: if (stack.length >= 1) { stack.push((BigInt(cd.attribute || 0) & stack.pop()) !== 0n ? 1n : 0n); } break;
+        case FALLBACK_OP.GETCODE: stack.push(BigInt(cd.code || 0)); break;
+        case FALLBACK_OP.GETTYPE: stack.push(BigInt(cd.type || 0)); break;
+        case FALLBACK_OP.GETRACE: stack.push(BigInt(cd.race || 0n)); break;
+        case FALLBACK_OP.GETATTRIBUTE: stack.push(BigInt(cd.attribute || 0)); break;
+        default: stack.push(op); break;
+      }
+    }
+    if (stack.length !== 1 || stack[0] === 0n) return false;
+    if (cd.code === 78734254 || cd.code === 13857930) return true;
+    if (!allowAliases && cd.alias !== 0) return false;
+    if (allowTokens) return true;
+    return (Number(cd.type || 0) & (0x1 | 0x4000)) !== (0x1 | 0x4000);
+  }
+
   // YGOPro1 (Fluorohydride/ygopro-scripts) 新卡腳本相容層：
   // 當最新 OCG 卡（如《高嶺之天仙 迦陵》）尚未進 ProjectIgnis 而從 Fluorohydride 載入時，
   // 自動補齊 GetID 第 3 參數 o、aux.AddXyzProcedure/AddLinkProcedure/AddSynchroProcedure、
@@ -1214,8 +1570,10 @@ if Auxiliary then
       return Xyz.AddProcedure(c, f, lv, ct, alterf, desc, maxct, op)
     end
   end
-  if not Auxiliary.AddXyzProcedureLevelFree and Xyz and Xyz.AddProcedureLevelFree then
-    Auxiliary.AddXyzProcedureLevelFree = Xyz.AddProcedureLevelFree
+  if not Auxiliary.AddXyzProcedureLevelFree and Xyz and Xyz.AddProcedure then
+    Auxiliary.AddXyzProcedureLevelFree = function(c, f, gf, minc, maxc, alterf, desc, op)
+      return Xyz.AddProcedure(c, f, nil, minc or 2, alterf, desc, maxc, op, nil, gf)
+    end
   end
   if not Auxiliary.AddLinkProcedure and Link and Link.AddProcedure then
     Auxiliary.AddLinkProcedure = function(c, f, min, max, gf)
@@ -1233,8 +1591,62 @@ if Auxiliary then
   if not Auxiliary.EnablePendulumAttribute and Pendulum and Pendulum.AddProcedure then
     Auxiliary.EnablePendulumAttribute = Pendulum.AddProcedure
   end
-  if not Auxiliary.AddContactFusionProcedure and Fusion and Fusion.AddContactProc then
-    Auxiliary.AddContactFusionProcedure = Fusion.AddContactProc
+  if Fusion then
+    if not Auxiliary.AddContactFusionProcedure and Fusion.AddContactProc then
+      Auxiliary.AddContactFusionProcedure = Fusion.AddContactProc
+    end
+    if not Auxiliary.AddFusionProcMix and Fusion.AddProcMix then
+      Auxiliary.AddFusionProcMix = Fusion.AddProcMix
+    end
+    if not Auxiliary.AddFusionProcMixRep and Fusion.AddProcMixRep then
+      Auxiliary.AddFusionProcMixRep = Fusion.AddProcMixRep
+    end
+    if not Auxiliary.AddFusionProcFun2 and Fusion.AddProcFun2 then
+      Auxiliary.AddFusionProcFun2 = Fusion.AddProcFun2
+    end
+    if not Auxiliary.AddFusionProcFunRep and Fusion.AddProcFunRep then
+      Auxiliary.AddFusionProcFunRep = Fusion.AddProcFunRep
+    end
+    if not Auxiliary.AddFusionProcCode2 and Fusion.AddProcCode2 then
+      Auxiliary.AddFusionProcCode2 = Fusion.AddProcCode2
+    end
+    if not Auxiliary.AddFusionProcCode3 and Fusion.AddProcCode3 then
+      Auxiliary.AddFusionProcCode3 = Fusion.AddProcCode3
+    end
+    if not Auxiliary.AddFusionProcCode4 and Fusion.AddProcCode4 then
+      Auxiliary.AddFusionProcCode4 = Fusion.AddProcCode4
+    end
+    if not Auxiliary.AddFusionProcCodeFun and Fusion.AddProcCodeFun then
+      Auxiliary.AddFusionProcCodeFun = Fusion.AddProcCodeFun
+    end
+    if not Auxiliary.AddFusionProcCodeRep and Fusion.AddProcCodeRep then
+      Auxiliary.AddFusionProcCodeRep = Fusion.AddProcCodeRep
+    end
+    if not Auxiliary.AddFusionProcCodeRep2 and Fusion.AddProcCodeRep2 then
+      Auxiliary.AddFusionProcCodeRep2 = Fusion.AddProcCodeRep2
+    end
+  end
+  if not Auxiliary.AddCodeList then
+    Auxiliary.AddCodeList = function(c, ...)
+      if not c or type(c.GetMetatable) ~= "function" then return end
+      local mt = c:GetMetatable()
+      if not mt then return end
+      mt.listed_names = mt.listed_names or {}
+      for _, code in ipairs({...}) do
+        table.insert(mt.listed_names, code)
+      end
+    end
+  end
+  if not Auxiliary.dscon then
+    Auxiliary.dscon = Auxiliary.StatChangeDamageStepCondition or function()
+      return Duel.GetCurrentPhase() ~= PHASE_DAMAGE or not Duel.IsDamageCalculated()
+    end
+  end
+  if not Auxiliary.bpcon then
+    Auxiliary.bpcon = function()
+      local ph = Duel.GetCurrentPhase()
+      return ph >= PHASE_BATTLE_START and ph <= PHASE_BATTLE
+    end
   end
   if not Auxiliary.NecroValleyFilter then
     Auxiliary.NecroValleyFilter = function(f)
@@ -1590,13 +2002,33 @@ end
       }
     }
 
-    // 同步當前連鎖堆疊 (field.chain)（包含觸發區域座標供場上發光連鎖環定位）
+    // 同步當前連鎖堆疊 (field.chain)（包含觸發區域座標與指定對象卡片清單）
+    const activeTargetSet = new Set();
     duelState.chainStack = (field.chain || []).map((ch, idx) => {
+      const linkNo = idx + 1;
       const ocgCtrl = Number(ch.triggering_controller);
       const { loc, seq } = normalizeOcgLoc(ch.triggering_location, ch.triggering_sequence);
       const instId = locToInstId.get(makeLocKey(ocgCtrl, ch.triggering_location, ch.triggering_sequence, -1)) || null;
+      const rawTargets = (duelState.chainTargetsByLinkNo && duelState.chainTargetsByLinkNo[linkNo]) || [];
+      const targets = rawTargets.map(tg => {
+        const candInstId = locToInstId.get(makeLocKey(tg.ocgController, tg.ocgLocation, tg.ocgSequence, -1)) || null;
+        const candInst = candInstId ? cards[candInstId] : null;
+        const sameCard = Boolean(candInst && (!tg.code || Number(candInst.cardId) === Number(tg.code)));
+        const liveInstId = sameCard ? candInstId : null;
+        const liveInst = sameCard ? candInst : null;
+        if (liveInstId) activeTargetSet.add(liveInstId);
+        return {
+          ...tg,
+          instId: liveInstId,
+          code: (liveInst && liveInst.cardId) ? liveInst.cardId : tg.code,
+          isFaceUp: liveInst ? Boolean(liveInst.isFaceUp) : Boolean(tg.isFaceUp),
+          isPublic: liveInst ? Boolean(liveInst.isPublic) : Boolean(tg.isPublic),
+          uiSide: toUiSide(tg.ocgController),
+          zTag: formatZoneShort(tg.ocgController, tg.ocgLocation, tg.ocgSequence, Boolean(duelState.isSpectator))
+        };
+      });
       return {
-        linkNo: idx + 1,
+        linkNo,
         cardId: Number(ch.code || 0),
         cardName: getCardNameByCode(ch.code),
         controller: toUiSide(ocgCtrl),
@@ -1604,10 +2036,12 @@ end
         ocgTriggerLoc: loc,
         ocgTriggerSeq: seq,
         instId,
+        targets,
         clauseSym: decodeClauseSymFromDesc(ch.description, ch.code),
         descText: decodeDescriptionBigInt(ch.description, ch.code)
       };
     });
+    duelState.activeTargetKeys = Array.from(activeTargetSet);
     if (duelState.stats && duelState.chainStack.length > duelState.stats.maxChainLength) {
       duelState.stats.maxChainLength = duelState.chainStack.length;
     }
@@ -1686,11 +2120,13 @@ end
   }
 
   // ================= 訊息事件處理與對戰紀錄生成 =================
-  function formatZoneShort(ocgCtrl, location, sequence) {
+  function formatZoneShort(ocgCtrl, location, sequence, usePlayerName = false) {
     const OcgLocation = ocgMod ? ocgMod.OcgLocation : FALLBACK_OCG_LOC;
-    const sideLbl = toUiSide(ocgCtrl) === 0
-      ? (duelState && duelState.isSpectator ? getPlayerName(0) : t('我方', '我方'))
-      : (duelState && duelState.isSpectator ? getPlayerName(1) : t('對方', '对方'));
+    const uiS = toUiSide(ocgCtrl);
+    const preferName = Boolean(usePlayerName || (duelState && duelState.isSpectator));
+    const sideLbl = uiS === 0
+      ? (preferName ? getPlayerName(0) : t('我方', '我方'))
+      : (preferName ? getPlayerName(1) : t('對方', '对方'));
     const { loc, seq } = normalizeOcgLoc(location, sequence);
     if (loc === OcgLocation.DECK) return `${sideLbl}·${t('牌組', '卡组')}`;
     if (loc === OcgLocation.HAND) return `${sideLbl}·${t('手牌', '手卡')}`;
@@ -1730,6 +2166,8 @@ end
         duelState.turnPlayer = uiSide;
         duelState.normalSummonUsedThisTurn = [false, false];
         duelState.activeAttack = null;
+        duelState.chainTargetsByLinkNo = {};
+        duelState.activeTargetKeys = [];
         duelState.lingeringCardCodes = [];
         duelState.turnUsedHoptKeys = [];
         duelState.turnCutInShownCodes = [];
@@ -1935,11 +2373,11 @@ end
         duelState.setTurnByLocKey.set(makeLocKey(m.controller, m.location, m.sequence, -1), duelState.turnNumber);
         const actTxt = isMon ? t('裡側守備覆蓋怪獸', '里侧守备盖放怪兽') : t('覆蓋魔法·陷阱卡', '盖放魔法·陷阱卡');
         pushLog(`[${getPlayerName(side)}] ${actTxt}`);
-        if (side === 1) {
+        if (side === 1 || duelState.isRoomMode) {
           return {
             beatMs: Math.round(eventBeatMs * 0.78),
             spotlight: {
-              kind: 'opp',
+              kind: side === 1 ? 'opp' : 'self',
               code: 0,
               isBack: true,
               badge: t('覆蓋卡片', '盖放卡片'),
@@ -1947,6 +2385,33 @@ end
             }
           };
         }
+        break;
+      }
+
+      case OcgMessageType.POS_CHANGE: {
+        const { OcgPosition } = ocgMod;
+        const side = toUiSide(m.controller);
+        const locKey = makeLocKey(m.controller, m.location, m.sequence, -1);
+        const isNowFaceDown = (Number(m.position || 0) & OcgPosition.FACEDOWN) !== 0;
+        const wasFaceUp = (Number(m.prev_position || 0) & OcgPosition.FACEUP) !== 0;
+        if (isNowFaceDown) {
+          duelState.setTurnByLocKey.set(locKey, duelState.turnNumber);
+        } else {
+          duelState.setTurnByLocKey.delete(locKey);
+        }
+        const canShowName = Number(m.code || 0) > 0 && (wasFaceUp || !isNowFaceDown);
+        const cardLbl = canShowName ? `「${getCardNameByCode(m.code)}」` : t('裡側卡片', '里侧卡片');
+        let posTxt = t('變更表示形式', '变更表示形式');
+        if ((Number(m.position || 0) & OcgPosition.FACEDOWN_DEFENSE) !== 0) {
+          posTxt = t('變為裡側守備表示', '变为里侧守备表示');
+        } else if (isNowFaceDown) {
+          posTxt = t('蓋回裡側表示', '盖回里侧表示');
+        } else if ((Number(m.position || 0) & OcgPosition.FACEUP_ATTACK) !== 0) {
+          posTxt = t('變為表側攻擊表示', '变为表侧攻击表示');
+        } else if ((Number(m.position || 0) & OcgPosition.FACEUP_DEFENSE) !== 0) {
+          posTxt = t('變為表側守備表示', '变为表侧守备表示');
+        }
+        pushLog(`[${getPlayerName(side)}] ${cardLbl}${posTxt}`);
         break;
       }
 
@@ -2037,8 +2502,102 @@ end
       case OcgMessageType.CHAIN_END: {
         duelState.resolvingChainNo = 0;
         duelState.lastChainingInfo = null;
+        duelState.chainTargetsByLinkNo = {};
+        duelState.activeTargetKeys = [];
         duelState.bannerMsg = formatCurrentPhaseBanner();
         return { clearSpotlightAfter: true };
+      }
+
+      case OcgMessageType.BECOME_TARGET: {
+        const { OcgQueryFlags, OcgPosition } = ocgMod;
+        const linkNo = Number((duelState.lastChainingInfo && duelState.lastChainingInfo.chainSize) || (duelState.chainStack.length) || 0);
+        const list = [];
+        for (const tc of (m.cards || [])) {
+          const ocgC = Number(tc.controller);
+          const ocgL = Number(tc.location);
+          const ocgS = Number(tc.sequence);
+          const locKey = makeLocKey(ocgC, ocgL, ocgS, -1);
+          const instId = duelState.locToInstId ? duelState.locToInstId.get(locKey) : null;
+          let inst = instId ? duelState.cards[instId] : null;
+          let code = inst ? Number(inst.cardId || 0) : 0;
+          let isFaceUp = inst ? Boolean(inst.isFaceUp) : true;
+          let isPublic = inst ? Boolean(inst.isPublic) : false;
+          if (!code && ocgCore && activeDuelHandle) {
+            try {
+              const q = ocgCore.duelQuery(activeDuelHandle, {
+                flags: OcgQueryFlags.CODE | OcgQueryFlags.POSITION | OcgQueryFlags.IS_PUBLIC,
+                controller: ocgC,
+                location: ocgL,
+                sequence: ocgS
+              });
+              if (q) {
+                code = Number(q.code || 0);
+                isFaceUp = ((Number(q.position || 0) & OcgPosition.FACEUP) !== 0) || ocgL === ocgMod.OcgLocation.GRAVE;
+                isPublic = Boolean(q.isPublic);
+              }
+            } catch (e) {}
+          }
+          const uiSide = toUiSide(ocgC);
+          const zTag = formatZoneShort(ocgC, ocgL, ocgS, Boolean(duelState.isRoomMode));
+          const entry = {
+            instId: instId || null,
+            ocgController: ocgC,
+            ocgLocation: ocgL,
+            ocgSequence: ocgS,
+            uiSide,
+            code,
+            isFaceUp,
+            isPublic,
+            zTag
+          };
+          list.push(entry);
+          if (instId && duelState.activeTargetKeys && !duelState.activeTargetKeys.includes(instId)) {
+            duelState.activeTargetKeys.push(instId);
+          }
+          const canShowName = (isFaceUp || isPublic || (!duelState.isSpectator && !duelState.isRoomMode && uiSide === 0)) && code > 0;
+          const tName = canShowName ? `「${getCardNameByCode(code)}」` : t('裡側卡片', '里侧卡片');
+          pushLog(`→ ${t('指定對象', '指定对象')}：【${zTag}】${tName}`, 'chain');
+        }
+        if (linkNo > 0 && list.length > 0) {
+          if (!duelState.chainTargetsByLinkNo) duelState.chainTargetsByLinkNo = {};
+          const prev = duelState.chainTargetsByLinkNo[linkNo] || [];
+          duelState.chainTargetsByLinkNo[linkNo] = [...prev, ...list];
+        }
+        break;
+      }
+
+      case OcgMessageType.PLAYER_HINT: {
+        const pHintType = Number(m.player_hint || 0);
+        const OcgPlayerHintType = ocgMod.OcgPlayerHintType || { DESC_ADD: 6, DESC_REMOVE: 7 };
+        const descBig = typeof m.description === 'bigint' ? m.description : BigInt(m.description || 0);
+        const descKey = descBig.toString();
+        const ocgP = Number(m.player || 0);
+        const side = toUiSide(ocgP);
+        if (!Array.isArray(duelState.playerHints)) duelState.playerHints = [];
+        if (pHintType === OcgPlayerHintType.DESC_ADD) {
+          const code = descBig >= 1048576n ? Number(descBig >> 20n) : 0;
+          let decoded = decodeDescriptionBigInt(descBig, code);
+          if (code > 0 && (!decoded || /^(?:適用|适用)?效果\s*#\d+$/.test(decoded.trim()))) {
+            const fallbackRestr = extractClientHintRestriction('', getCardMeta(code));
+            decoded = isTw() ? fallbackRestr.tw : fallbackRestr.cn;
+          }
+          const label = decoded || (code > 0 ? `${getCardNameByCode(code)} ${t('效果適用中', '效果适用中')}` : t('持續限制適用中', '持续限制适用中'));
+          const exist = duelState.playerHints.find(h => h.ocgPlayer === ocgP && h.descKey === descKey);
+          if (!exist) {
+            duelState.playerHints.push({
+              ocgPlayer: ocgP,
+              side,
+              descKey,
+              code,
+              label
+            });
+            const srcPrefix = code > 0 ? `「${getCardNameByCode(code)}」` : '';
+            pushLog(`[${getPlayerName(side)}] ${t('自肅／持續限制生效', '自肃／持续限制生效')}：${srcPrefix}${label}`, 'system');
+          }
+        } else if (pHintType === OcgPlayerHintType.DESC_REMOVE) {
+          duelState.playerHints = duelState.playerHints.filter(h => !(h.ocgPlayer === ocgP && h.descKey === descKey));
+        }
+        break;
       }
 
       case OcgMessageType.DAMAGE: {
@@ -2167,11 +2726,39 @@ end
         const validCards = (m.cards || []).filter(c => c && Number(c.code) > 0);
         if (validCards.length > 0) {
           const first = validCards[0];
+          const isRoom = Boolean(duelState && duelState.isRoomMode);
           const ownerSide = first.controller !== undefined ? toUiSide(first.controller) : (1 - toUiSide(m.player));
           const fromLbl = first.location
-            ? formatZoneShort(first.controller !== undefined ? first.controller : m.player, first.location, first.sequence || 0)
+            ? formatZoneShort(first.controller !== undefined ? first.controller : m.player, first.location, first.sequence || 0, isRoom)
             : getPlayerName(ownerSide);
+          const isPrivateConfirm = m.type === OcgMessageType.CONFIRM_CARDS
+            && first.controller !== undefined
+            && Number(first.controller) === Number(m.player)
+            && first.location !== OcgLocation.GRAVE;
           const names = validCards.map(c => `「${getCardNameByCode(c.code)}」`).join('、');
+          if (isPrivateConfirm) {
+            const viewerSide = toUiSide(m.player);
+            const canHostSee = !duelState.isSpectator && viewerSide === 0;
+            const pubTitle = `${fromLbl} ${t(`確認了 ${validCards.length} 張卡片`, `确认了 ${validCards.length} 张卡片`)}`;
+            const privTitle = `${fromLbl} ${t('確認', '确认')} ${names}`;
+            pushLog(`[${t('確認卡片', '确认卡片')}] ${pubTitle}`, 'system');
+            return {
+              beatMs: Math.round(eventBeatMs * 0.8),
+              coalesceKey: `confirm:${ownerSide}`,
+              cardName: canHostSee ? getCardNameByCode(first.code) : '',
+              spotlight: {
+                kind: viewerSide === 1 ? 'opp' : 'self',
+                code: canHostSee ? Number(first.code) : 0,
+                isBack: !canHostSee,
+                privateForOcgTeam: Number(m.player),
+                privateCode: Number(first.code),
+                privateTitle: privTitle,
+                publicTitle: pubTitle,
+                badge: t('卡片確認', '卡片确认'),
+                title: canHostSee ? privTitle : pubTitle
+              }
+            };
+          }
           pushLog(`[${t('公開確認', '公开确认')}] ${fromLbl}：${names}`, 'system');
           return {
             beatMs: Math.round(eventBeatMs * 0.8),
@@ -2195,8 +2782,15 @@ end
         if (m.from.location !== m.to.location) {
           const toLoc = m.to.location;
           const fromLoc = m.from.location;
+          const isRoom = Boolean(duelState && duelState.isRoomMode);
           const ownerSide = toUiSide(m.to.controller);
-          const fromZoneTxt = formatZoneShort(m.from.controller, m.from.location, m.from.sequence);
+          const fromZoneTxt = formatZoneShort(m.from.controller, m.from.location, m.from.sequence, isRoom);
+          const isFromFaceUp = (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0;
+          const isFromPublicZone =
+            fromLoc === OcgLocation.GRAVE ||
+            (fromLoc === OcgLocation.REMOVED && isFromFaceUp) ||
+            ((fromLoc === OcgLocation.MZONE || fromLoc === OcgLocation.SZONE || fromLoc === OcgLocation.FZONE) && isFromFaceUp) ||
+            (fromLoc === OcgLocation.EXTRA && isFromFaceUp);
 
           // 1. 除外（含從額外牌組隨機除外、墓地除外、裡側除外等）
           if (toLoc === OcgLocation.REMOVED) {
@@ -2292,20 +2886,13 @@ end
             }
           }
 
-          // 3. 加入手牌／彈回手牌
+          // 3. 加入手牌／彈回手牌（區分公開來源 vs 私密來源，防止 P2P 洩漏房主手牌／裡側卡）
           if (toLoc === OcgLocation.HAND && m.card > 0) {
-            const isPubHandAdd =
-              ownerSide === 0 ||
-              fromLoc === OcgLocation.GRAVE ||
-              fromLoc === OcgLocation.REMOVED ||
-              fromLoc === OcgLocation.MZONE ||
-              fromLoc === OcgLocation.SZONE ||
-              (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0;
-            if (isPubHandAdd) {
-              const cName = getCardNameByCode(m.card);
-              const verb = (fromLoc === OcgLocation.MZONE || fromLoc === OcgLocation.SZONE)
-                ? t('返回手牌', '返回手卡')
-                : t('加入手牌', '加入手卡');
+            const verb = (fromLoc === OcgLocation.MZONE || fromLoc === OcgLocation.SZONE || fromLoc === OcgLocation.FZONE)
+              ? t('返回手牌', '返回手卡')
+              : t('加入手牌', '加入手卡');
+            const cName = getCardNameByCode(m.card);
+            if (isFromPublicZone) {
               pushLog(`[${getPlayerName(ownerSide)}] ${fromZoneTxt} → ${t('將', '将')}「${cName}」${verb}`);
               return {
                 beatMs: Math.round(eventBeatMs * 0.82),
@@ -2319,18 +2906,33 @@ end
                 }
               };
             }
+            const canHostSee = !duelState.isSpectator && ownerSide === 0;
+            const pubTitle = `[${getPlayerName(ownerSide)}] ${fromZoneTxt} → ${t('將 1 張卡片', '将 1 张卡片')}${verb}`;
+            const privTitle = `[${getPlayerName(ownerSide)}] ${fromZoneTxt} →「${cName}」${verb}`;
+            pushLog(pubTitle);
+            return {
+              beatMs: Math.round(eventBeatMs * 0.78),
+              coalesceKey: `to_hand_priv:${ownerSide}:${fromLoc}`,
+              cardName: canHostSee ? cName : '',
+              spotlight: {
+                kind: ownerSide === 1 ? 'opp' : 'self',
+                code: canHostSee ? m.card : 0,
+                isBack: !canHostSee,
+                privateForOcgTeam: Number(m.to.controller),
+                privateCode: Number(m.card),
+                privateTitle: privTitle,
+                publicTitle: pubTitle,
+                badge: verb,
+                title: canHostSee ? privTitle : pubTitle
+              }
+            };
           }
 
-          // 4. 返回牌組／返回額外牌組
+          // 4. 返回牌組／返回額外牌組（區分公開來源 vs 手牌／裡側返牌組，防止 P2P 洩漏房主手牌）
           if ((toLoc === OcgLocation.DECK || toLoc === OcgLocation.EXTRA) && fromLoc !== toLoc && m.card > 0) {
-            const isPubDeckRet =
-              ownerSide === 0 ||
-              fromLoc === OcgLocation.GRAVE ||
-              fromLoc === OcgLocation.REMOVED ||
-              (m.from.position & ocgMod.OcgPosition.FACEUP) !== 0;
-            if (isPubDeckRet) {
-              const cName = getCardNameByCode(m.card);
-              const dstLbl = toLoc === OcgLocation.EXTRA ? t('返回額外', '返回额外') : t('返回牌組', '返回卡组');
+            const dstLbl = toLoc === OcgLocation.EXTRA ? t('返回額外', '返回额外') : t('返回牌組', '返回卡组');
+            const cName = getCardNameByCode(m.card);
+            if (isFromPublicZone) {
               pushLog(`${fromZoneTxt} →「${cName}」${dstLbl}`);
               return {
                 beatMs: Math.round(eventBeatMs * 0.72),
@@ -2344,6 +2946,26 @@ end
                 }
               };
             }
+            const canHostSee = !duelState.isSpectator && ownerSide === 0;
+            const pubTitle = `${fromZoneTxt} → ${t('將 1 張卡片', '将 1 张卡片')}${dstLbl}`;
+            const privTitle = `${fromZoneTxt} →「${cName}」${dstLbl}`;
+            pushLog(pubTitle);
+            return {
+              beatMs: Math.round(eventBeatMs * 0.72),
+              coalesceKey: `to_deck_priv:${ownerSide}:${toLoc}`,
+              cardName: canHostSee ? cName : '',
+              spotlight: {
+                kind: ownerSide === 1 ? 'opp' : 'self',
+                code: canHostSee ? m.card : 0,
+                isBack: !canHostSee,
+                privateForOcgTeam: Number(m.to.controller),
+                privateCode: Number(m.card),
+                privateTitle: privTitle,
+                publicTitle: pubTitle,
+                badge: dstLbl,
+                title: canHostSee ? privTitle : pubTitle
+              }
+            };
           }
         }
         break;
@@ -2568,8 +3190,22 @@ end
         : duelState.chainToggle,
       chainStack: (duelState.chainStack || []).map(l => ({
         ...l,
-        controller: flipSide(l.controller)
+        controller: flipSide(l.controller),
+        targets: Array.isArray(l.targets) ? l.targets.map(tg => {
+          const vSide = flipSide(tg.uiSide);
+          const canSeeTarget = (!isSpectatorViewer && vSide === 0) || tg.isFaceUp || tg.isPublic;
+          return {
+            ...tg,
+            uiSide: vSide,
+            code: canSeeTarget ? tg.code : 0,
+            zTag: withPerspective(viewerTeam, () => formatZoneShort(tg.ocgController, tg.ocgLocation, tg.ocgSequence, Boolean(isSpectatorViewer)))
+          };
+        }) : []
       })),
+      activeTargetKeys: Array.isArray(duelState.activeTargetKeys) ? duelState.activeTargetKeys.slice() : [],
+      playerHints: Array.isArray(duelState.playerHints)
+        ? duelState.playerHints.map(h => ({ ...h, side: flipSide(h.side) }))
+        : [],
       resolvingChainNo: Number(duelState.resolvingChainNo || 0),
       vfxEvent: duelState.vfxEvent
         ? {
@@ -2672,18 +3308,37 @@ end
           ...c,
           _zTag: formatZoneShort(c.controller, c.location, c.sequence)
         }));
+      } else if ((pr.kind === 'pick_sort' || pr.kind === 'pick_counter') && Array.isArray(pr.cards)) {
+        pr.cards = pr.cards.map(c => ({
+          ...c,
+          _zTag: formatZoneShort(c.controller, c.location, c.sequence)
+        }));
       } else if (pr.kind === 'announce_card' && ocgMod) {
-        const app = getApp();
-        const ids = [];
-        if (app && app.state && app.state.allCards) {
-          for (const c of app.state.allCards.values()) {
-            const od = readOcgCardData(c.id);
-            if (ocgMod.cardMatchesOpcode(od, pr.opcodes || [])) {
-              ids.push(c.id);
+        const ops = Array.isArray(pr.opcodes) ? pr.opcodes : [];
+        if (ops.length === 0) {
+          // 無 opcode 限制時（如抹殺之指名者／禁止令），直接由房客端本地卡池過濾，避免單包傳送 14,000+ 筆 ID 超過 WebRTC 上限
+          pr.allowAnyCard = true;
+        } else {
+          const app = getApp();
+          const ids = [];
+          let exceeded = false;
+          if (app && app.state && app.state.allCards) {
+            for (const c of app.state.allCards.values()) {
+              const od = readOcgCardData(c.id);
+              if (ocgMod.cardMatchesOpcode(od, ops)) {
+                ids.push(c.id);
+                if (ids.length > 2500) {
+                  exceeded = true;
+                  break;
+                }
+              }
             }
           }
+          if (!exceeded) {
+            pr.matchingCardIds = ids;
+          }
+          // 超過 2,500 張時（例如宣言怪獸／魔法卡），保留 pr.opcodes 由房客端以 evalCardMatchesOpcode 本機精準過濾，不放寬為 allowAnyCard！
         }
-        pr.matchingCardIds = ids;
       }
       return pr;
     });
@@ -3055,6 +3710,9 @@ end
     if (Array.isArray(roomHostCtx.spectators)) {
       roomHostCtx.spectators = roomHostCtx.spectators.filter(s => s.clientId !== clientId);
     }
+    if (matchCtx && Array.isArray(matchCtx.spectators)) {
+      matchCtx.spectators = matchCtx.spectators.filter(s => s.clientId !== clientId);
+    }
     const curMi = duelState && duelState.matchInfo;
     const bo3StillGoing = Boolean(matchCtx && matchCtx.isRoom && matchCtx.format === 'BO3' && (!curMi || !curMi.isMatchOver));
     if (!duelState || (duelState.winner !== null && !bo3StillGoing) || !roomHostCtx.teamClientIds) return;
@@ -3072,8 +3730,15 @@ end
     if (roomHostCtx.teamClientIds && roomHostCtx.teamClientIds.includes(clientId)) return;
     if (roomHostCtx.playerA && roomHostCtx.playerA.clientId === clientId) return;
     if (roomHostCtx.playerB && roomHostCtx.playerB.clientId === clientId) return;
+    if (!Array.isArray(roomHostCtx.spectators)) roomHostCtx.spectators = [];
     if (!roomHostCtx.spectators.some(s => s.clientId === clientId)) {
       roomHostCtx.spectators.push({ clientId, name: '' });
+    }
+    if (matchCtx && matchCtx.isRoom) {
+      if (!Array.isArray(matchCtx.spectators)) matchCtx.spectators = [];
+      if (!matchCtx.spectators.some(s => s.clientId === clientId)) {
+        matchCtx.spectators.push({ clientId, name: '' });
+      }
     }
     if (matchCtx && matchCtx.isRoom && matchCtx.sidePhaseActive) {
       const readyA = Boolean(matchCtx.sideReady && matchCtx.sideReady[matchCtx.playerA.clientId]);
@@ -3098,6 +3763,11 @@ end
     if (roomHostCtx.readyForBoardSync && duelState) {
       const specSnap = buildMaskedSnapshotForViewer(0, true);
       roomHostCtx.sendDuelPacket(clientId, { kind: 'DUEL_SNAPSHOT', state: specSnap });
+    } else if (roomHostCtx.lastCoinWaitPayload) {
+      roomHostCtx.sendDuelPacket(clientId, {
+        ...roomHostCtx.lastCoinWaitPayload,
+        isSpectator: true
+      });
     } else if (roomHostCtx.lastLoadingPayload) {
       roomHostCtx.sendDuelPacket(clientId, {
         ...roomHostCtx.lastLoadingPayload,
@@ -3155,6 +3825,30 @@ end
     }
   }
 
+  function resetGuestTransientOverlays(clearStaleHints = false) {
+    promptFieldPeekMode = false;
+    floatingMenuInstId = null;
+    centerPhaseMenuOpen = false;
+    hintsModalOpen = false;
+    mobileSidebarOpen = false;
+    zoneViewer = null;
+    const sb = document.getElementById('mddSidebar');
+    const bd = document.getElementById('mddSideBackdrop');
+    const pm = document.getElementById('mddPhaseModal');
+    const zm = document.getElementById('mddZoneModal');
+    const hm = document.getElementById('mddHintsModal');
+    if (sb) sb.classList.remove('mobile-open');
+    if (bd) bd.classList.remove('active');
+    if (pm) { pm.classList.remove('active'); pm.innerHTML = ''; }
+    if (zm) { zm.classList.remove('active'); zm.innerHTML = ''; }
+    if (hm) { hm.classList.remove('active'); hm.innerHTML = ''; }
+    if (clearStaleHints && duelState) {
+      duelState.playerHints = [];
+      duelState.lingeringCardCodes = [];
+      duelState.activeTargetKeys = [];
+    }
+  }
+
   function applyRemoteHostPacket(payload, guestBridge) {
     if (!payload) return;
     remoteGuestBridge = guestBridge || remoteGuestBridge;
@@ -3169,6 +3863,7 @@ end
         resetDuelVfxRuntime();
         duelState = createInitialDuelState(sInfo.deckName, 0);
       }
+      resetGuestTransientOverlays(true);
       duelState.isRoomMode = true;
       duelState.isSpectator = Boolean(payload.isSpectator);
       duelState.roomCode = payload.roomCode || '';
@@ -3191,6 +3886,7 @@ end
 
     if (payload.kind === 'DUEL_COIN_WAIT') {
       if (!duelState) duelState = createInitialDuelState('', 0);
+      resetGuestTransientOverlays(true);
       duelState.isRoomMode = true;
       duelState.isSpectator = Boolean(payload.isSpectator);
       duelState.roomCode = payload.roomCode || duelState.roomCode || '';
@@ -3206,6 +3902,7 @@ end
 
     if (payload.kind === 'DUEL_COIN_PROMPT') {
       if (!duelState) duelState = createInitialDuelState('', 0);
+      resetGuestTransientOverlays(true);
       duelState.isRoomMode = true;
       duelState.isSpectator = false;
       duelState.roomCode = payload.roomCode || duelState.roomCode || '';
@@ -3224,6 +3921,7 @@ end
 
     if (payload.kind === 'DUEL_SIDE_DECK') {
       if (!duelState) duelState = createInitialDuelState('', 0);
+      resetGuestTransientOverlays(true);
       duelState.isRoomMode = true;
       duelState.isSpectator = false;
       duelState.winner = null;
@@ -3254,6 +3952,7 @@ end
 
     if (payload.kind === 'DUEL_SIDE_WAIT') {
       if (!duelState) duelState = createInitialDuelState('', 0);
+      resetGuestTransientOverlays(true);
       duelState.isRoomMode = true;
       duelState.isSpectator = true;
       duelState.winner = null;
@@ -3272,10 +3971,20 @@ end
     if (payload.kind === 'DUEL_SNAPSHOT') {
       guestLoadingSessionActive = false;
       hydrateRemoteSnapshotIntoDuelState(payload.state);
-      // 若勝負已分或目前沒有尚未送出的本機決策視窗，清除舊 prompt
+      // 若勝負已分或目前沒有尚未送出的本機決策視窗，清除舊 prompt；若仍處於遠端 board_idle/board_battle 決策中則還原可操作指令避免卡死
       if (duelState.winner !== null || !(currentPrompt && currentPrompt._remotePromptId)) {
         currentPrompt = null;
         promptFieldPeekMode = false;
+      } else if (currentPrompt.kind === 'board_idle') {
+        duelState.openIdleCmd = currentPrompt.openIdleCmd || { to_bp: false, to_ep: true };
+        duelState.openBattleCmd = null;
+        duelState.playableMap = new Map(currentPrompt.playableEntries || []);
+        duelState.phaseResponses = currentPrompt.phaseResponses || null;
+      } else if (currentPrompt.kind === 'board_battle') {
+        duelState.openBattleCmd = currentPrompt.openBattleCmd || { to_m2: true, to_ep: true };
+        duelState.openIdleCmd = null;
+        duelState.playableMap = new Map(currentPrompt.playableEntries || []);
+        duelState.phaseResponses = currentPrompt.phaseResponses || null;
       }
       renderAll();
       return;
@@ -3334,8 +4043,11 @@ end
     (msg.special_summons || []).forEach((e, idx) => {
       const meta = getCardMeta(e.code);
       const tp = meta && meta.data ? meta.data.type : 0;
+      const OcgLocation = ocgMod ? ocgMod.OcgLocation : FALLBACK_OCG_LOC;
       let lbl = t('特殊召喚', '特殊召唤');
-      if (tp & OcgType.LINK) lbl = t('連結召喚', '连接召唤');
+      if ((tp & OcgType.PENDULUM) && (e.location === OcgLocation.SZONE || e.location === OcgLocation.PZONE)) {
+        lbl = t('靈擺召喚', '灵摆召唤');
+      } else if (tp & OcgType.LINK) lbl = t('連結召喚', '连接召唤');
       else if (tp & OcgType.XYZ) lbl = t('超量召喚', '超量召唤');
       else if (tp & OcgType.SYNCHRO) lbl = t('同步召喚', '同调召唤');
       else if (tp & OcgType.FUSION) lbl = t('融合召喚', '融合召唤');
@@ -3458,28 +4170,120 @@ end
     return places;
   }
 
-  // 解決 SELECT_SUM 子集和問題 (同步召喚、儀式解放等)
-  function solveSelectSumIndicies(msg) {
-    const mustLen = (msg.selects_must || []).length;
-    const mustIndices = Array.from({ length: mustLen }, (_, i) => i);
-    let baseSum = 0;
-    for (const m of (msg.selects_must || [])) {
-      baseSum += (m.amount & 0xffff);
+  // 解包 SELECT_SUM / SELECT_TRIBUTE 雙值欄位（低 16 bit 與高 16 bit）
+  function getPackedParamValues(rawVal, fallback = 1) {
+    const raw = Number(rawVal || 0) >>> 0;
+    const v1 = raw & 0xffff;
+    const v2 = (raw >>> 16) & 0xffff;
+    const out = [];
+    if (v1 > 0) out.push(v1);
+    if (v2 > 0 && v2 !== v1) out.push(v2);
+    return out.length > 0 ? out : [fallback];
+  }
+
+  function evaluateTributeSelection(selects, pickedIndices, minT, maxT) {
+    let sums = new Set([0]);
+    for (const idx of pickedIndices) {
+      const item = selects && selects[idx];
+      if (!item) continue;
+      const vals = getPackedParamValues(item.release_param, 1);
+      const next = new Set();
+      for (const s of sums) {
+        for (const v of vals) next.add(s + v);
+      }
+      sums = next;
+    }
+    const arr = Array.from(sums);
+    const ok = pickedIndices.length > 0 && arr.some(s => s >= minT && s <= maxT);
+    const minSum = arr.length > 0 ? Math.min(...arr) : 0;
+    const maxSum = arr.length > 0 ? Math.max(...arr) : 0;
+    return { ok, sums: arr, minSum, maxSum };
+  }
+
+  function evaluateSelectSumSelection(must, pool, pickedIndices, target, exactOnly) {
+    let baseSums = new Set([0]);
+    for (const m of (must || [])) {
+      const vals = getPackedParamValues(m && m.amount, 0);
+      const next = new Set();
+      for (const s of baseSums) {
+        for (const v of vals) next.add(s + v);
+      }
+      baseSums = next;
     }
 
+    // 追蹤 (sum, minNonMustVal) 以精準套用儀式規則「不可包含多餘祭品」(sum - minNonMustVal < target)
+    let states = Array.from(baseSums).map(s => ({ sum: s, minVal: Infinity }));
+    for (const pIdx of pickedIndices) {
+      const item = pool && pool[pIdx];
+      if (!item) continue;
+      const vals = getPackedParamValues(item.amount, 0);
+      const dedup = new Map();
+      for (const st of states) {
+        for (const v of vals) {
+          const ns = st.sum + v;
+          const nm = Math.min(st.minVal, v);
+          const key = `${ns}:${nm}`;
+          if (!dedup.has(key)) dedup.set(key, { sum: ns, minVal: nm });
+        }
+      }
+      states = Array.from(dedup.values());
+    }
+
+    let validSum = null;
+    for (const st of states) {
+      if (exactOnly) {
+        if (st.sum === target) {
+          validSum = st.sum;
+          break;
+        }
+      } else if (st.sum >= target) {
+        const noRedundant = pickedIndices.length === 0 || (st.sum - st.minVal < target);
+        if (noRedundant) {
+          validSum = st.sum;
+          break;
+        }
+      }
+    }
+    const displaySum = validSum !== null
+      ? validSum
+      : (states.length > 0 ? Math.max(...states.map(st => st.sum)) : 0);
+    return { ok: validSum !== null, displaySum };
+  }
+
+  // 解決 SELECT_SUM 子集和問題 (同步召喚、儀式解放等)
+  function solveSelectSumIndicies(msg) {
+    const must = msg.selects_must || [];
+    const mustLen = must.length;
+    const mustIndices = Array.from({ length: mustLen }, (_, i) => i);
     const pool = msg.selects || [];
     const target = Number(msg.amount || 0);
     const rawMin = (msg.min === undefined || msg.min === null) ? 0 : Number(msg.min);
     const minExtra = Math.max(0, rawMin);
     const rawMax = Number(msg.max || 0);
     const maxExtra = rawMax > 0 ? Math.max(minExtra, rawMax) : Math.max(minExtra, pool.length);
-    const exactOnly = Number(msg.select_max) !== 0; // select_max == 0 代表 >= target (如儀式超額解放)
+    // ygopro-core 協議：select_max === 0 為剛好等於 (SelectWithSumEqual)，select_max === 1 為大於等於 (SelectWithSumGreater)
+    const exactOnly = Number(msg.select_max) === 0;
+
+    let baseSums = new Set([0]);
+    for (const m of must) {
+      const vals = getPackedParamValues(m && m.amount, 0);
+      const next = new Set();
+      for (const s of baseSums) {
+        for (const v of vals) next.add(s + v);
+      }
+      baseSums = next;
+    }
 
     let found = null;
-    const dfs = (idx, chosen, sum) => {
+    const dfs = (idx, chosen, sum, minNonMust) => {
       if (found) return;
       if (chosen.length >= minExtra && chosen.length <= maxExtra) {
-        if (exactOnly ? sum === target : sum >= target) {
+        if (exactOnly) {
+          if (sum === target) {
+            found = chosen.slice();
+            return;
+          }
+        } else if (sum >= target && (chosen.length === 0 || sum - minNonMust < target)) {
           found = chosen.slice();
           return;
         }
@@ -3487,21 +4291,21 @@ end
       if (chosen.length >= maxExtra || idx >= pool.length) return;
       if (exactOnly && sum > target) return;
 
-      const item = pool[idx];
-      const v1 = item.amount & 0xffff;
-      const v2 = (item.amount >>> 16) & 0xffff;
-
+      const vals = getPackedParamValues(pool[idx] && pool[idx].amount, 0);
       chosen.push(mustLen + idx);
-      dfs(idx + 1, chosen, sum + v1);
-      if (!found && v2 > 0 && v2 !== v1) {
-        dfs(idx + 1, chosen, sum + v2);
+      for (const v of vals) {
+        if (found) break;
+        dfs(idx + 1, chosen, sum + v, Math.min(minNonMust, v));
       }
       chosen.pop();
 
-      if (!found) dfs(idx + 1, chosen, sum);
+      if (!found) dfs(idx + 1, chosen, sum, minNonMust);
     };
 
-    dfs(0, [], baseSum);
+    for (const bSum of baseSums) {
+      if (found) break;
+      dfs(0, [], bSum, Infinity);
+    }
     return found ? [...mustIndices, ...found] : [...mustIndices, ...Array.from({ length: Math.min(minExtra, pool.length) }, (_, i) => mustLen + i)];
   }
 
@@ -3663,6 +4467,9 @@ end
           }
         }
 
+        if (!msg.to_ep && msg.to_bp) {
+          return { type: OcgResponseType.SELECT_IDLECMD, action: SelectIdleCMDAction.TO_BP, index: 0 };
+        }
         return { type: OcgResponseType.SELECT_IDLECMD, action: SelectIdleCMDAction.TO_EP, index: 0 };
       }
 
@@ -3677,11 +4484,13 @@ end
             const myAtk = atkInst ? atkInst.atk : 0;
             if (a.can_direct || humanMonsters.length === 0) {
               if (myAtk > 0) {
+                duelState.lastAiAttackerAtk = myAtk;
                 return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.SELECT_BATTLE, index: i };
               }
             } else {
               const canBeatSomeone = humanMonsters.some(hm => !hm.isFaceUp || (hm.position === 'atk' ? myAtk >= hm.atk : myAtk > hm.def));
               if (canBeatSomeone) {
+                duelState.lastAiAttackerAtk = myAtk;
                 return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.SELECT_BATTLE, index: i };
               }
             }
@@ -3689,6 +4498,19 @@ end
         }
         if (msg.to_m2) {
           return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.TO_M2, index: 0 };
+        }
+        if (msg.to_ep) {
+          return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.TO_EP, index: 0 };
+        }
+        if (msg.attacks && msg.attacks.length > 0) {
+          const a0 = msg.attacks[0];
+          const instId0 = duelState.locToInstId.get(makeLocKey(a0.controller, a0.location, a0.sequence, -1));
+          const atkInst0 = instId0 && duelState.cards[instId0];
+          duelState.lastAiAttackerAtk = atkInst0 ? Math.max(0, Number(atkInst0.atk || 0)) : 0;
+          return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.SELECT_BATTLE, index: 0 };
+        }
+        if (msg.activates && msg.activates.length > 0) {
+          return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.SELECT_CHAIN, index: 0 };
         }
         return { type: OcgResponseType.SELECT_BATTLECMD, action: SelectBattleCMDAction.TO_EP, index: 0 };
       }
@@ -3813,10 +4635,27 @@ end
           const atk = m && m.data ? Math.max(0, m.data.atk) : 1000;
           let score = 0;
           if (isAttackTarget) {
-            // 攻擊時挑能打贏且攻擊力最高的對方怪獸
+            // 攻擊時比對攻擊者攻擊力，優先挑「能擊破且威脅度最高」的目標，絕不自殺撞更高攻怪獸
             const instId = duelState.locToInstId.get(makeLocKey(c.controller, c.location, c.sequence, -1));
             const inst = instId && duelState.cards[instId];
-            score = inst ? (inst.isFaceUp ? inst.atk : 900) : atk;
+            const myAtk = Number(duelState.lastAiAttackerAtk ?? -1);
+            if (!inst) {
+              score = atk;
+            } else if (!inst.isFaceUp) {
+              score = 12000;
+            } else if (myAtk >= 0) {
+              if (inst.position === 'atk') {
+                if (myAtk > inst.atk) score = 20000 + inst.atk;
+                else if (myAtk === inst.atk) score = 8000 + inst.atk;
+                else score = -10000 - (inst.atk - myAtk);
+              } else {
+                if (myAtk > inst.def) score = 16000 + Math.max(inst.atk, inst.def);
+                else if (myAtk === inst.def) score = 2000;
+                else score = -10000 - (inst.def - myAtk);
+              }
+            } else {
+              score = inst.position === 'atk' ? inst.atk : inst.def;
+            }
           } else if (preferOpponent) {
             score = (isOpp ? 10000 : 0) + atk;
           } else if ([500, 501, 504, 507, 531].includes(hint)) {
@@ -3857,19 +4696,34 @@ end
       }
 
       case OcgMessageType.SELECT_TRIBUTE: {
-        const scored = (msg.selects || []).map((c, idx) => {
+        const selects = msg.selects || [];
+        const scored = selects.map((c, idx) => {
           const m = getCardMeta(c.code);
           const atk = m && m.data ? Math.max(0, m.data.atk) : 0;
-          return { idx, atk, param: Math.max(1, Number(c.release_param || 1)) };
+          return { idx, atk, vals: getPackedParamValues(c.release_param, 1) };
         }).sort((a, b) => a.atk - b.atk);
 
-        const picked = [];
-        let sum = 0;
-        for (const item of scored) {
-          if (sum >= msg.min || picked.length >= msg.max) break;
-          picked.push(item.idx);
-          sum += item.param;
-        }
+        const minT = Math.max(1, Number(msg.min || 1));
+        const maxT = Math.max(minT, Number(msg.max || minT));
+        let found = null;
+        const dfsTrib = (pos, chosen, sum) => {
+          if (found) return;
+          if (sum >= minT && sum <= maxT && chosen.length > 0) {
+            found = chosen.slice();
+            return;
+          }
+          if (sum > maxT || pos >= scored.length || chosen.length >= maxT) return;
+          const item = scored[pos];
+          chosen.push(item.idx);
+          for (const v of item.vals) {
+            if (found) break;
+            dfsTrib(pos + 1, chosen, sum + v);
+          }
+          chosen.pop();
+          if (!found) dfsTrib(pos + 1, chosen, sum);
+        };
+        dfsTrib(0, [], 0);
+        const picked = found || scored.slice(0, Math.min(minT, scored.length)).map(x => x.idx);
         return { type: OcgResponseType.SELECT_TRIBUTE, indicies: picked };
       }
 
@@ -3878,8 +4732,9 @@ end
       }
 
       case OcgMessageType.SELECT_COUNTER: {
+        const cards = msg.cards || [];
         let rem = Number(msg.count || 0);
-        const counters = (msg.cards || []).map(c => {
+        const counters = cards.map(c => {
           const take = Math.min(rem, Number(c.count || 0));
           rem -= take;
           return take;
@@ -4358,18 +5213,43 @@ end
       }
 
       case OcgMessageType.SELECT_COUNTER: {
-        let rem = Number(msg.count || 0);
-        const counters = (msg.cards || []).map(c => {
-          const take = Math.min(rem, Number(c.count || 0));
-          rem -= take;
-          return take;
-        });
-        return { type: OcgResponseType.SELECT_COUNTER, counters };
+        const cards = msg.cards || [];
+        const need = Math.max(0, Number(msg.count || 0));
+        const totalAvail = cards.reduce((s, c) => s + Number(c.count || 0), 0);
+        if (cards.length <= 1 || totalAvail <= need || need === 0) {
+          let rem = need;
+          const counters = cards.map(c => {
+            const take = Math.min(rem, Number(c.count || 0));
+            rem -= take;
+            return take;
+          });
+          return { type: OcgResponseType.SELECT_COUNTER, counters };
+        }
+        const rawCounterName = counterStringsCn.get(Number(msg.counter_type || 0));
+        const counterName = rawCounterName ? toLang(rawCounterName) : t('指示物', '指示物');
+        const pickedCounters = await waitForPlayerDecision(sessionId, {
+          kind: 'pick_counter',
+          counterType: Number(msg.counter_type || 0),
+          counterName,
+          count: need,
+          cards
+        }, targetTeam);
+        return { type: OcgResponseType.SELECT_COUNTER, counters: pickedCounters };
       }
 
       case OcgMessageType.SORT_CARD:
       case OcgMessageType.SORT_CHAIN: {
-        return { type: OcgResponseType.SORT_CARD, order: null };
+        const cards = msg.cards || [];
+        if (cards.length <= 1) {
+          return { type: OcgResponseType.SORT_CARD, order: null };
+        }
+        const isChainSort = msg.type === OcgMessageType.SORT_CHAIN;
+        const pickedOrder = await waitForPlayerDecision(sessionId, {
+          kind: 'pick_sort',
+          isChainSort,
+          cards
+        }, targetTeam);
+        return { type: OcgResponseType.SORT_CARD, order: pickedOrder };
       }
 
       case OcgMessageType.ANNOUNCE_NUMBER: {
@@ -4410,19 +5290,25 @@ end
           headTitle: t('請宣言屬性', '请宣言属性'),
           options: attrLabels.map((x, idx) => ({ idx, label: x[1], bit: x[0] }))
         }, targetTeam);
-        return { type: OcgResponseType.ANNOUNCE_ATTRIB, attributes: [attrLabels[chosenIdx][0]] };
+        const pickedAttr = attrLabels[chosenIdx] || attrLabels[0];
+        return { type: OcgResponseType.ANNOUNCE_ATTRIB, attributes: pickedAttr ? [pickedAttr[0]] : [1] };
       }
 
       case OcgMessageType.ANNOUNCE_RACE: {
         const app = getApp();
         const avail = BigInt(msg.available || 0n);
         const opts = [];
-        for (let b = 0n; b < 32n; b++) {
+        for (let b = 0n; b < 26n; b++) {
           const bit = 1n << b;
           if ((avail & bit) !== 0n) {
-            const rName = (app && app.getRaceName && app.getRaceName(Number(bit), isTw() ? 'zh_tw' : 'zh_cn')) || `Race ${bit}`;
-            opts.push({ idx: opts.length, label: rName, bit });
+            const rName = (app && app.getRaceName) ? app.getRaceName(Number(bit), isTw() ? 'zh_tw' : 'zh_cn') : '';
+            if (rName) {
+              opts.push({ idx: opts.length, label: rName, bit });
+            }
           }
+        }
+        if (opts.length === 0) {
+          opts.push({ idx: 0, label: t('戰士', '战士'), bit: 1n });
         }
         const needCount = Math.max(1, Math.min(opts.length, Number(msg.count || 1)));
         if (needCount > 1) {
@@ -4442,7 +5328,8 @@ end
           headTitle: t('請宣言種族', '请宣言种族'),
           options: opts.map(o => ({ idx: o.idx, label: o.label }))
         }, targetTeam);
-        return { type: OcgResponseType.ANNOUNCE_RACE, races: [opts[chosenIdx].bit] };
+        const pickedRace = opts[chosenIdx] || opts[0];
+        return { type: OcgResponseType.ANNOUNCE_RACE, races: [pickedRace.bit] };
       }
 
       case OcgMessageType.ANNOUNCE_CARD: {
@@ -4499,6 +5386,8 @@ end
   async function runOcgDuelLoop(sessionId) {
     const { OcgProcessResult, OcgMessageType } = ocgMod;
     let safetySteps = 0;
+    let lastWaitingMsg = null;
+    let retryCount = 0;
 
     while (duelState.winner === null && safetySteps < 20000) {
       assertSession(sessionId);
@@ -4508,11 +5397,13 @@ end
       const messages = ocgCore.duelGetMessage(activeDuelHandle);
 
       let waitingMsg = null;
+      let gotRetry = false;
       const rawBeats = [];
       let clearSpotlightAfter = false;
       for (const m of messages) {
         if (m.type === OcgMessageType.RETRY) {
-          console.warn('[ocgcore.wasm] Received MSG_RETRY! Aborting current response cycle.');
+          gotRetry = true;
+          console.warn('[ocgcore.wasm] Received MSG_RETRY! Re-prompting last waiting message.');
           toast(t('規則引擎收到不合法回應 (RETRY)，請重新選擇', '规则引擎收到不合法回应 (RETRY)，请重新选择'));
           break;
         }
@@ -4525,6 +5416,18 @@ end
         }
         if (WAITING_MESSAGE_TYPES.has(m.type)) {
           waitingMsg = m;
+        }
+      }
+
+      if (waitingMsg) {
+        lastWaitingMsg = waitingMsg;
+        retryCount = 0;
+      } else if (gotRetry && lastWaitingMsg) {
+        retryCount += 1;
+        if (retryCount <= 3) {
+          waitingMsg = lastWaitingMsg;
+        } else {
+          console.warn('[ocgcore.wasm] Exceeded max MSG_RETRY attempts (3); stopping duel loop.');
         }
       }
 
@@ -4647,6 +5550,9 @@ end
       stats: { maxSingleDamage: 0, maxChainLength: 0, summonCount: 0 },
       setTurnByLocKey: new Map(),
       lingeringCardCodes: [],
+      playerHints: [],
+      chainTargetsByLinkNo: {},
+      activeTargetKeys: [],
       turnUsedHoptKeys: [],
       duelUsedDoptKeys: [],
       lastSelectHintByPlayer: { 0: 0n, 1: 0n },
@@ -4782,23 +5688,39 @@ end
     promptFieldPeekMode = false;
     floatingMenuInstId = null;
     centerPhaseMenuOpen = false;
+    hintsModalOpen = false;
     mobileSidebarOpen = false;
     zoneViewer = null;
     selectedInstId = null;
     const sbSetup = document.getElementById('mddSidebar');
     const bdSetup = document.getElementById('mddSideBackdrop');
     const pmSetup = document.getElementById('mddPhaseModal');
+    const zmSetup = document.getElementById('mddZoneModal');
+    const hmSetup = document.getElementById('mddHintsModal');
     if (sbSetup) sbSetup.classList.remove('mobile-open');
     if (bdSetup) bdSetup.classList.remove('active');
     if (pmSetup) { pmSetup.classList.remove('active'); pmSetup.innerHTML = ''; }
+    if (zmSetup) { zmSetup.classList.remove('active'); zmSetup.innerHTML = ''; }
+    if (hmSetup) { hmSetup.classList.remove('active'); hmSetup.innerHTML = ''; }
 
     const app = getApp();
     const pDeck = playerDeckOverride || (app && app.state ? app.state.deck : { name: '', main: [], extra: [], side: [] });
     const allDecks = (app && app.state && Array.isArray(app.state.decks)) ? app.state.decks : [pDeck];
-    // 確保記憶的對手牌組若已刪除則退回鏡像
+    const sumDeckPool = (arr) => (arr || []).reduce((s, x) => s + Number(x.count || 0), 0);
+    const isDeckValidForDuel = (d) => {
+      if (!d) return false;
+      const mC = sumDeckPool(d.main);
+      const eC = sumDeckPool(d.extra);
+      const sC = sumDeckPool(d.side);
+      return mC >= 5 && mC <= 60 && eC <= 15 && sC <= 15;
+    };
+    // 確保記憶的對手牌組若已刪除、清空或超出上限則退回鏡像
     let selOppId = lastAiMatchPrefs.oppDeckId || '__MIRROR__';
-    if (selOppId !== '__MIRROR__' && !allDecks.some(d => d.id === selOppId)) {
-      selOppId = '__MIRROR__';
+    if (selOppId !== '__MIRROR__') {
+      const rememberedDeck = allDecks.find(d => d.id === selOppId);
+      if (!isDeckValidForDuel(rememberedDeck)) {
+        selOppId = '__MIRROR__';
+      }
     }
     duelState = createInitialDuelState(pDeck.name, 0);
     duelState.playerNames = [getLocalPlayerName(), t('電腦(自己)', '电脑(自己)')];
@@ -4813,6 +5735,7 @@ end
 
   function openAiSideDeckPhase() {
     if (!matchCtx || matchCtx.isRoom) return;
+    resetGuestTransientOverlays(true);
     duelState.winner = null;
     currentPrompt = {
       kind: 'match_side_deck',
@@ -4845,15 +5768,22 @@ end
     promptFieldPeekMode = false;
     floatingMenuInstId = null;
     centerPhaseMenuOpen = false;
+    hintsModalOpen = false;
     mobileSidebarOpen = false;
     zoneViewer = null;
     lastInspectedCode = 0;
     const sbClose = document.getElementById('mddSidebar');
     const bdClose = document.getElementById('mddSideBackdrop');
     const pmClose = document.getElementById('mddPhaseModal');
+    const zmClose = document.getElementById('mddZoneModal');
+    const hmClose = document.getElementById('mddHintsModal');
+    const prClose = document.getElementById('mddPromptModal');
     if (sbClose) sbClose.classList.remove('mobile-open');
     if (bdClose) bdClose.classList.remove('active');
     if (pmClose) { pmClose.classList.remove('active'); pmClose.innerHTML = ''; }
+    if (zmClose) { zmClose.classList.remove('active'); zmClose.innerHTML = ''; }
+    if (hmClose) { hmClose.classList.remove('active'); hmClose.innerHTML = ''; }
+    if (prClose) { prClose.classList.remove('active', 'is-field-peek', 'is-peek-hidden', 'is-vs-loading-screen', 'is-setup-screen', 'is-side-screen'); prClose.innerHTML = ''; }
     isOpen = false;
     guestLoadingSessionActive = false;
     resetDuelVfxRuntime();
@@ -4914,15 +5844,18 @@ end
     promptFieldPeekMode = false;
     floatingMenuInstId = null;
     centerPhaseMenuOpen = false;
+    hintsModalOpen = false;
     mobileSidebarOpen = false;
     zoneViewer = null;
     selectedInstId = null;
     const sbFresh = document.getElementById('mddSidebar');
     const bdFresh = document.getElementById('mddSideBackdrop');
     const pmFresh = document.getElementById('mddPhaseModal');
+    const hmFresh = document.getElementById('mddHintsModal');
     if (sbFresh) sbFresh.classList.remove('mobile-open');
     if (bdFresh) bdFresh.classList.remove('active');
     if (pmFresh) { pmFresh.classList.remove('active'); pmFresh.innerHTML = ''; }
+    if (hmFresh) { hmFresh.classList.remove('active'); hmFresh.innerHTML = ''; }
     previewCardCode = 0;
     lastInspectedCode = 0;
 
@@ -5181,7 +6114,12 @@ end
 
   function startRoomSideDeckPhase() {
     if (!matchCtx || !matchCtx.isRoom || !roomHostCtx) return;
-    const { playerA, playerB, localClientId, sendDuelPacket, spectators } = matchCtx;
+    const { playerA, playerB, localClientId, sendDuelPacket } = matchCtx;
+    const liveSpectators = (roomHostCtx && Array.isArray(roomHostCtx.spectators))
+      ? roomHostCtx.spectators
+      : (matchCtx.spectators || []);
+    matchCtx.spectators = liveSpectators.slice();
+    const spectators = matchCtx.spectators;
     const nextGameNo = matchCtx.gameNo + 1;
     matchCtx.sidePhaseActive = true;
     matchCtx.sideReady = { [playerA.clientId]: false, [playerB.clientId]: false };
@@ -5199,6 +6137,7 @@ end
 
     const hostIsA = playerA.clientId === localClientId;
     const hostIsB = playerB.clientId === localClientId;
+    resetGuestTransientOverlays(true);
     duelState.winner = null;
     duelState.matchInfo = makeMatchInfoFor(localClientId);
 
@@ -5262,7 +6201,10 @@ end
 
   function handleRoomSideDeckSubmission(clientId, updatedDeck) {
     if (!matchCtx || !matchCtx.isRoom || !matchCtx.sidePhaseActive) return;
-    const { playerA, playerB, localClientId, sendDuelPacket, spectators } = matchCtx;
+    const { playerA, playerB, localClientId, sendDuelPacket } = matchCtx;
+    const spectators = (roomHostCtx && Array.isArray(roomHostCtx.spectators))
+      ? roomHostCtx.spectators
+      : (matchCtx.spectators || []);
     if (clientId === playerA.clientId) {
       playerA.deck = cloneWorkingDeck(updatedDeck);
       matchCtx.sideReady[playerA.clientId] = true;
@@ -5327,15 +6269,18 @@ end
     promptFieldPeekMode = false;
     floatingMenuInstId = null;
     centerPhaseMenuOpen = false;
+    hintsModalOpen = false;
     mobileSidebarOpen = false;
     zoneViewer = null;
     selectedInstId = null;
     const sbFresh = document.getElementById('mddSidebar');
     const bdFresh = document.getElementById('mddSideBackdrop');
     const pmFresh = document.getElementById('mddPhaseModal');
+    const hmFresh = document.getElementById('mddHintsModal');
     if (sbFresh) sbFresh.classList.remove('mobile-open');
     if (bdFresh) bdFresh.classList.remove('active');
     if (pmFresh) { pmFresh.classList.remove('active'); pmFresh.innerHTML = ''; }
+    if (hmFresh) { hmFresh.classList.remove('active'); hmFresh.innerHTML = ''; }
     previewCardCode = 0;
     lastInspectedCode = 0;
 
@@ -5377,7 +6322,8 @@ end
       teamClientIds: [playerA.clientId, playerB.clientId],
       teamNames: [infoA.name, infoB.name],
       teamChainToggles: { 0: 'AUTO', 1: 'AUTO' },
-      lastLoadingPayload: null
+      lastLoadingPayload: null,
+      lastCoinWaitPayload: null
     };
 
     duelState = createInitialDuelState(hostSelfInfo.deckName, 0);
@@ -5443,7 +6389,8 @@ end
           oppInfo: infoA
         });
       }
-      for (const sp of spectators) {
+      const activeSpecs = (roomHostCtx && Array.isArray(roomHostCtx.spectators)) ? roomHostCtx.spectators : spectators;
+      for (const sp of activeSpecs) {
         if (sp.clientId !== localClientId && sp.clientId !== playerA.clientId && sp.clientId !== playerB.clientId) {
           sendDuelPacket(sp.clientId, {
             kind: 'DUEL_LOADING',
@@ -5491,26 +6438,26 @@ end
       else coinWinner = Math.random() < 0.5 ? playerA : playerB;
       const coinLoser = coinWinner === playerA ? playerB : playerA;
 
+      const coinWaitPayload = {
+        kind: 'DUEL_COIN_WAIT',
+        roomCode,
+        isSpectator: true,
+        isLoserPick,
+        gameNo: matchCtx.gameNo,
+        winnerName: coinWinner.name
+      };
+      if (roomHostCtx) roomHostCtx.lastCoinWaitPayload = coinWaitPayload;
+
       if (coinLoser.clientId !== localClientId) {
         sendDuelPacket(coinLoser.clientId, {
-          kind: 'DUEL_COIN_WAIT',
-          roomCode,
-          isSpectator: false,
-          isLoserPick,
-          gameNo: matchCtx.gameNo,
-          winnerName: coinWinner.name
+          ...coinWaitPayload,
+          isSpectator: false
         });
       }
-      for (const sp of spectators) {
-        if (sp.clientId !== localClientId) {
-          sendDuelPacket(sp.clientId, {
-            kind: 'DUEL_COIN_WAIT',
-            roomCode,
-            isSpectator: true,
-            isLoserPick,
-            gameNo: matchCtx.gameNo,
-            winnerName: coinWinner.name
-          });
+      const coinSpecs = (roomHostCtx && Array.isArray(roomHostCtx.spectators)) ? roomHostCtx.spectators : spectators;
+      for (const sp of coinSpecs) {
+        if (sp.clientId !== localClientId && sp.clientId !== playerA.clientId && sp.clientId !== playerB.clientId) {
+          sendDuelPacket(sp.clientId, coinWaitPayload);
         }
       }
 
@@ -5660,6 +6607,7 @@ end
 
       await ocgCore.startDuel(duel);
       syncBoardFromCore();
+      roomHostCtx.lastCoinWaitPayload = null;
       roomHostCtx.readyForBoardSync = true;
       if (!hostIsSpectator && duelState.players[0].zones.hand.length > 0) {
         selectedInstId = duelState.players[0].zones.hand[0];
@@ -6129,6 +7077,16 @@ end
   }
 
   // ================= Master Duel 雙人視覺介面渲染 =================
+  function setMobileSideDrawer(open, forceTab = null) {
+    mobileSidebarOpen = Boolean(open);
+    if (forceTab) activeSidebarTab = forceTab;
+    const sb = document.getElementById('mddSidebar');
+    const bd = document.getElementById('mddSideBackdrop');
+    if (sb) sb.classList.toggle('mobile-open', mobileSidebarOpen);
+    if (bd) bd.classList.toggle('active', mobileSidebarOpen);
+    if (forceTab) renderSidebar();
+  }
+
   function ensureDuelShellMounted() {
     const root = document.getElementById('mdDuelRoot');
     const curLang = isTw() ? 'zh_tw' : 'zh_cn';
@@ -6180,6 +7138,7 @@ end
       </div>
 
       <div class="mdd-modal-backdrop" id="mddPhaseModal"></div>
+      <div class="mdd-modal-backdrop" id="mddHintsModal"></div>
       <div class="mdd-modal-backdrop" id="mddZoneModal"></div>
       <div class="mdd-modal-backdrop" id="mddPromptModal"></div>
     `;
@@ -6226,16 +7185,6 @@ end
       applySpeedPresetUi();
     });
 
-    const setMobileSideDrawer = (open, forceTab = null) => {
-      mobileSidebarOpen = Boolean(open);
-      if (forceTab) activeSidebarTab = forceTab;
-      const sb = document.getElementById('mddSidebar');
-      const bd = document.getElementById('mddSideBackdrop');
-      if (sb) sb.classList.toggle('mobile-open', mobileSidebarOpen);
-      if (bd) bd.classList.toggle('active', mobileSidebarOpen);
-      if (forceTab) renderSidebar();
-    };
-
     document.getElementById('mddBtnToggleSide').addEventListener('click', () => {
       setMobileSideDrawer(!mobileSidebarOpen);
     });
@@ -6265,17 +7214,23 @@ end
       });
       window.addEventListener('keydown', (e) => {
         if (e.key !== 'Escape' || !isOpen) return;
-        if (zoneViewer && zoneViewer.inspectPopupId) {
+        if (mobileSidebarOpen) {
+          setMobileSideDrawer(false);
+        } else if (hintsModalOpen) {
+          hintsModalOpen = false;
+          renderHintsModal();
+        } else if (zoneViewer && zoneViewer.inspectPopupId) {
           zoneViewer.inspectPopupId = null;
           renderZoneViewerModal(duelState && duelState.playableMap ? duelState.playableMap : new Map());
         } else if (zoneViewer) {
           zoneViewer = null;
           renderZoneViewerModal(duelState && duelState.playableMap ? duelState.playableMap : new Map());
+        } else if (floatingMenuInstId) {
+          floatingMenuInstId = null;
+          renderAll();
         } else if (centerPhaseMenuOpen) {
           centerPhaseMenuOpen = false;
           renderAll();
-        } else if (mobileSidebarOpen) {
-          setMobileSideDrawer(false);
         }
       });
     }
@@ -6319,6 +7274,7 @@ end
     const isOpp = inst.controller === 1;
     const isAttacking = duelState.activeAttack && duelState.activeAttack.attackerId === inst.instanceId;
     const isAttackTarget = duelState.activeAttack && duelState.activeAttack.targetId === inst.instanceId;
+    const isTargeted = Array.isArray(duelState.activeTargetKeys) && duelState.activeTargetKeys.includes(inst.instanceId);
 
     const cls = ['mdd-card'];
     if (isOpp) cls.push('is-opp');
@@ -6328,6 +7284,7 @@ end
     if (isPublic && inst.negated) cls.push('is-negated');
     if (isAttacking) cls.push('is-attacking');
     if (isAttackTarget) cls.push('is-attack-target');
+    if (isTargeted) cls.push('is-targeted');
 
     let inner = '';
     if (!isPublic) {
@@ -6344,14 +7301,21 @@ end
       const diffCls = inst.atk > inst.baseAtk ? 'stat-boosted' : (inst.atk < inst.baseAtk ? 'stat-reduced' : '');
       badges.push(`<span class="mdd-stat-bar ${inst.position === 'atk' ? 'is-atk' : 'is-def'} ${diffCls}">${esc(statStr)}</span>`);
     }
+    let leftTagTop = 2;
     if (inst.overlays && inst.overlays.length > 0) {
-      badges.push(`<span class="mdd-tag tag-ov">${t('素材', '素材')} ${inst.overlays.length}</span>`);
+      badges.push(`<span class="mdd-tag tag-ov" style="top:${leftTagTop}px;">${t('素材', '素材')} ${inst.overlays.length}</span>`);
+      leftTagTop += 16;
     }
     if (inst.counters > 0) {
-      badges.push(`<span class="mdd-tag tag-ov" style="top:18px;">${t('指示物', '指示物')} ${inst.counters}</span>`);
+      badges.push(`<span class="mdd-tag tag-ov" style="top:${leftTagTop}px;">${t('指示物', '指示物')} ${inst.counters}</span>`);
+      leftTagTop += 16;
     }
     if (isPublic && inst.negated) {
-      badges.push(`<span class="mdd-tag tag-neg">${t('無效', '无效')}</span>`);
+      badges.push(`<span class="mdd-tag tag-neg" style="top:${leftTagTop}px;">${t('無效', '无效')}</span>`);
+      leftTagTop += 16;
+    }
+    if (isTargeted) {
+      badges.push(`<span class="mdd-tag tag-target">🎯 ${t('被指定', '被指定')}</span>`);
     }
 
     const popoverHtml = (floatingMenuInstId === inst.instanceId && isPlayable)
@@ -6673,6 +7637,13 @@ end
     const p0Pct = Math.max(0, Math.min(100, (p0ShowLp / 8000) * 100));
     const nsUsed = duelState.normalSummonUsedThisTurn[0];
     const botAvatarTxt = isSpec ? 'P1' : 'YOU';
+    const pHints = Array.isArray(duelState.playerHints) ? duelState.playerHints : [];
+    const lingCodes = Array.isArray(duelState.lingeringCardCodes) ? duelState.lingeringCardCodes : [];
+    const combinedRestrictionsCount = pHints.length + lingCodes.filter(cid => !pHints.some(h => Number(h.code) === Number(cid))).length;
+    const selfRestrCount = pHints.filter(h => h.side === 0).length;
+    const hintsHudBtnHtml = combinedRestrictionsCount > 0
+      ? `<button type="button" class="mdd-hints-hud-btn ${selfRestrCount > 0 ? 'has-self-lock' : ''}" id="mddHintsHudBtn" title="${t('點擊查看目前生效中的所有自肅與殘存效果', '点击查看当前生效中的所有自肃与残存效果')}">🔒 ${t('限制/殘存', '限制/残存')} (${combinedRestrictionsCount})</button>`
+      : '';
     document.getElementById('mddHudSelf').innerHTML = `
       <div class="mdd-lp-card ${duelState.turnPlayer === 0 ? 'is-turn' : ''}" id="mddLpCard0">
         <div class="mdd-avatar avatar-self">${botAvatarTxt}</div>
@@ -6686,6 +7657,7 @@ end
       </div>
 
       <div class="mdd-self-right-ctrls">
+        ${hintsHudBtnHtml}
         ${isSpec ? `
           <span class="mdd-spectator-pill">${t('即時觀戰中 · 點擊卡片檢視效果', '即时观战中 · 点击卡片检视效果')}</span>
         ` : `
@@ -6731,6 +7703,8 @@ end
 
     if (duelState.winner !== null && duelState.winner !== undefined) {
       centerPhaseMenuOpen = false;
+      hintsModalOpen = false;
+      zoneViewer = null;
       mobileSidebarOpen = false;
       const sbWin = document.getElementById('mddSidebar');
       const bdWin = document.getElementById('mddSideBackdrop');
@@ -6744,7 +7718,88 @@ end
     syncPendingVfxEvent();
     renderSidebar();
     renderZoneViewerModal(playableMap);
+    renderHintsModal();
     renderPromptModal();
+  }
+
+  function renderHintsModal() {
+    const modal = document.getElementById('mddHintsModal');
+    if (!modal || !duelState) return;
+    const pHints = Array.isArray(duelState.playerHints) ? duelState.playerHints : [];
+    const lingCodes = Array.isArray(duelState.lingeringCardCodes) ? duelState.lingeringCardCodes : [];
+    const extraLing = lingCodes.filter(cid => !pHints.some(h => Number(h.code) === Number(cid)));
+    if (!hintsModalOpen || (pHints.length === 0 && extraLing.length === 0)) {
+      hintsModalOpen = false;
+      modal.classList.remove('active');
+      modal.innerHTML = '';
+      return;
+    }
+
+    const renderHintRow = (item) => {
+      const code = Number(item.code || 0);
+      const artId = code > 0 ? resolveDuelArtId(code, item.side ?? 0) : 0;
+      const whoCls = item.side === 0 ? 'who-self' : (item.side === 1 ? 'who-opp' : 'who-both');
+      const whoLbl = item.side === 0
+        ? getPlayerName(0)
+        : (item.side === 1 ? getPlayerName(1) : t('雙方／場上', '双方／场上'));
+      return `
+        <div class="mdd-hint-row" ${code > 0 ? `data-dhint-code="${code}"` : ''}>
+          ${code > 0
+            ? `<img class="mdd-hint-thumb" src="${getCardPrimaryImg(code, 'thumb', item.side ?? 0)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${artId})">`
+            : '<div class="mdd-hint-icon">🔒</div>'}
+          <div class="mdd-hint-body">
+            <div class="mdd-hint-top">
+              <span class="mdd-chain-who-tag ${whoCls}">${esc(whoLbl)}</span>
+              <strong>${esc(code > 0 ? getCardNameByCode(code) : t('規則限制', '规则限制'))}</strong>
+            </div>
+            <div class="mdd-hint-desc">${esc(item.label || t('持續適用中', '持续适用中'))}</div>
+          </div>
+        </div>
+      `;
+    };
+
+    const items = [
+      ...pHints.map(h => ({ side: h.side, code: h.code, label: h.label })),
+      ...extraLing.map(cid => ({ side: -1, code: cid, label: t('本回合持續適用中（點擊可檢視完整卡片效果）', '本回合持续适用中（点击可检视完整卡片效果）') }))
+    ];
+
+    modal.classList.add('active');
+    modal.innerHTML = `
+      <div class="mdd-modal mdd-hints-modal">
+        <div class="mdd-modal-head">
+          <strong>🔒 ${t('目前生效中自肅 / 殘存效果', '当前生效中自肃 / 残存效果')} (${items.length})</strong>
+          <button type="button" class="mdd-close-x" id="mddBtnCloseHintsModal">✕</button>
+        </div>
+        <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.55rem;">
+          ${items.map(renderHintRow).join('')}
+        </div>
+      </div>
+    `;
+    modal.onclick = (e) => {
+      if (e.target === modal) {
+        hintsModalOpen = false;
+        renderHintsModal();
+      }
+    };
+    const closeB = document.getElementById('mddBtnCloseHintsModal');
+    if (closeB) {
+      closeB.addEventListener('click', () => {
+        hintsModalOpen = false;
+        renderHintsModal();
+      });
+    }
+    modal.querySelectorAll('[data-dhint-code]').forEach(row => {
+      row.addEventListener('click', () => {
+        const cid = Number(row.dataset.dhintCode || 0);
+        if (cid > 0) {
+          previewCardCode = cid;
+          lastInspectedCode = cid;
+          activeSidebarTab = 'detail';
+          renderSidebar();
+          setMobileSideDrawer(true);
+        }
+      });
+    });
   }
 
   function renderPhaseModal({ isSpec, canBp, canMp2, canEp, turnOwnerLabel }) {
@@ -6807,6 +7862,15 @@ end
 
   function bindBoardAndHandEvents(playableMap) {
     const root = document.getElementById('mdDuelRoot');
+    const hintsBtn = document.getElementById('mddHintsHudBtn');
+    if (hintsBtn) {
+      hintsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        hintsModalOpen = !hintsModalOpen;
+        renderHintsModal();
+      });
+    }
+
     const chainBtn = document.getElementById('mddChainToggleBtn');
     if (chainBtn) {
       chainBtn.addEventListener('click', () => {
@@ -7253,7 +8317,7 @@ end
 
     // 1. 勝負結算電影級橫幅（支援 BO1 與 BO3 三戰兩勝＋局間換備牌）
     if (duelState.winner !== null) {
-      backdrop.classList.remove('is-vs-loading-screen', 'is-field-peek');
+      backdrop.classList.remove('is-vs-loading-screen', 'is-field-peek', 'is-peek-hidden', 'is-setup-screen', 'is-side-screen');
       const isRoom = Boolean(duelState.isRoomMode);
       const isSpec = Boolean(duelState.isSpectator);
       const won = duelState.winner === 0;
@@ -7276,7 +8340,7 @@ end
           ? (isMatchOver ? t('BO3 三戰兩勝最終結算', 'BO3 三战两胜最终结算') : t(`BO3 第 ${mi.gameNo} 局結算`, `BO3 第 ${mi.gameNo} 局结算`))
           : (isSpec ? t('決鬥結算', '决斗结算') : (won ? t('決鬥勝利', '决斗胜利') : t('決鬥敗北', '决斗败北'))));
       const scorePillHtml = isBo3
-        ? `<div class="mdd-finale-score-pill">BO3 ${t('目前比分', '当前比分')}：${getPlayerName(0)} ${mi.scores[0]} — ${mi.scores[1]} ${getPlayerName(1)}</div>`
+        ? `<div class="mdd-finale-score-pill">BO3 ${t('目前比分', '当前比分')}：${esc(getPlayerName(0))} ${mi.scores[0]} — ${mi.scores[1]} ${esc(getPlayerName(1))}</div>`
         : '';
 
       const winSideIdx = draw ? 0 : duelState.winner;
@@ -7372,7 +8436,8 @@ end
 
     // 自由操作階段不遮擋決鬥盤
     if (!currentPrompt || isWaitingBoardDecision()) {
-      backdrop.classList.remove('active', 'is-vs-loading-screen', 'is-field-peek');
+      backdrop.classList.remove('active', 'is-vs-loading-screen', 'is-field-peek', 'is-peek-hidden', 'is-setup-screen', 'is-side-screen');
+      backdrop.dataset.promptKind = '';
       backdrop.innerHTML = '';
       return;
     }
@@ -7392,6 +8457,8 @@ end
       'pick_multi_option',
       'pick_tribute',
       'pick_sum',
+      'pick_sort',
+      'pick_counter',
       'announce_card'
     ].includes(pr.kind);
     backdrop.classList.toggle('is-field-peek', Boolean(canPeekField && promptFieldPeekMode));
@@ -7406,6 +8473,20 @@ end
       return;
     }
     const peekFieldBtnHtml = `<button type="button" class="mdd-btn mdd-btn-sm mdd-peek-field-btn" data-dpeek-field="1">${t('檢視場地', '检视场地')}</button>`;
+    const prevPromptKind = backdrop.dataset.promptKind || '';
+    const prevBodyEl = backdrop.querySelector('.mdd-modal-body');
+    const prevBodyScrollTop = (prevPromptKind === pr.kind && prevBodyEl) ? prevBodyEl.scrollTop : 0;
+    backdrop.dataset.promptKind = pr.kind;
+    const restorePromptScroll = () => {
+      if (pr._scrollToTopOnce) {
+        pr._scrollToTopOnce = false;
+        return;
+      }
+      if (prevBodyScrollTop > 0) {
+        const nb = backdrop.querySelector('.mdd-modal-body');
+        if (nb) nb.scrollTop = prevBodyScrollTop;
+      }
+    };
 
     // 1.5 AI 對戰設定彈窗（選擇賽制 BO1/BO3 ＋ 自選電腦對手牌組）
     if (pr.kind === 'ai_match_setup') {
@@ -7498,9 +8579,16 @@ end
       });
       document.getElementById('mddSetupStartBtn').addEventListener('click', () => {
         const isMirror = pr.oppDeckId === '__MIRROR__';
-        const pickedDeck = isMirror ? pDeck : (allDecks.find(d => d.id === pr.oppDeckId) || pDeck);
-        const actualMirror = isMirror;
-        lastAiMatchPrefs = { format: pr.format, oppDeckId: pr.oppDeckId };
+        const candDeck = isMirror ? null : allDecks.find(d => d.id === pr.oppDeckId);
+        const candValid = candDeck && (() => {
+          const mC = sumPool(candDeck.main);
+          const eC = sumPool(candDeck.extra);
+          const sC = sumPool(candDeck.side);
+          return mC >= 5 && mC <= 60 && eC <= 15 && sC <= 15;
+        })();
+        const actualMirror = isMirror || !candValid;
+        const pickedDeck = actualMirror ? pDeck : candDeck;
+        lastAiMatchPrefs = { format: pr.format, oppDeckId: actualMirror ? '__MIRROR__' : pr.oppDeckId };
         matchCtx = {
           isRoom: false,
           format: pr.format,
@@ -7542,6 +8630,9 @@ end
     }
 
     if (pr.kind === 'match_side_deck') {
+      const prevModalBody = backdrop.querySelector('.mdd-side-modal .mdd-modal-body');
+      const prevBodyScroll = prevModalBody ? prevModalBody.scrollTop : 0;
+      const prevListScrolls = Array.from(backdrop.querySelectorAll('.mdd-side-card-list')).map(el => el.scrollTop);
       const wd = pr.workingDeck;
       const sumPool = (arr) => (arr || []).reduce((s, x) => s + Number(x.count || 0), 0);
       const mCnt = sumPool(wd.main);
@@ -7644,6 +8735,11 @@ end
           moveOneCard(fromP, toP, Number(cidStr));
         });
       });
+      const nextModalBody = backdrop.querySelector('.mdd-side-modal .mdd-modal-body');
+      if (nextModalBody && prevBodyScroll > 0) nextModalBody.scrollTop = prevBodyScroll;
+      backdrop.querySelectorAll('.mdd-side-card-list').forEach((el, idx) => {
+        if (prevListScrolls[idx] > 0) el.scrollTop = prevListScrolls[idx];
+      });
       document.getElementById('mddSideResetBtn').addEventListener('click', () => {
         if (pr.submitted) return;
         pr.workingDeck = cloneWorkingDeck(pr.origDeck);
@@ -7712,8 +8808,33 @@ end
         }
       });
       document.getElementById('mddGuideCopyUrlBtn').addEventListener('click', () => {
-        if (navigator.clipboard) navigator.clipboard.writeText('http://127.0.0.1:8765/index.html');
-        toast(t('已複製 http://127.0.0.1:8765/index.html', '已复制 http://127.0.0.1:8765/index.html'));
+        const localUrl = 'http://127.0.0.1:8765/index.html';
+        const fallbackCopyUrl = () => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = localUrl;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            toast(ok
+              ? t(`已複製 ${localUrl}`, `已复制 ${localUrl}`)
+              : t(`請手動複製網址：${localUrl}`, `请手动复制网址：${localUrl}`));
+          } catch (e) {
+            toast(t(`請手動複製網址：${localUrl}`, `请手动复制网址：${localUrl}`));
+          }
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+          navigator.clipboard.writeText(localUrl)
+            .then(() => toast(t(`已複製 ${localUrl}`, `已复制 ${localUrl}`)))
+            .catch(fallbackCopyUrl);
+        } else {
+          fallbackCopyUrl();
+        }
       });
       return;
     }
@@ -7851,13 +8972,24 @@ end
       }
       const linked = computeBilateralLinkedSlots();
       const hasOpp = pr.places.some(p => p.uiSide === 1);
+      const hasOppEmz = pr.places.some(p => p.uiSide === 1 && p.uiZone === 'emz');
       const hasSelfM = pr.places.some(p => p.uiSide === 0 && (p.uiZone === 'mmz' || p.uiZone === 'emz'));
       const hasSelfSt = pr.places.some(p => p.uiSide === 0 && (p.uiZone === 'stz' || p.uiZone === 'field'));
 
       const makeSlotBtn = (uiSide, uiZone, uiSlot, lbl) => {
-        const uiKey = `${uiSide}:${uiZone}:${uiSlot}`;
-        const pl = placeByUi.get(uiKey);
-        const ok = Boolean(pl) && !chosenKeys.has(pl.key);
+        let uiKey = `${uiSide}:${uiZone}:${uiSlot}`;
+        let pl = placeByUi.get(uiKey);
+        if (!pl && uiZone === 'emz') {
+          const altKey = `${1 - uiSide}:emz:${uiSlot}`;
+          const altPl = placeByUi.get(altKey);
+          if (altPl) {
+            pl = altPl;
+            uiKey = altKey;
+          }
+        }
+        const pickedIdx = pl ? pr._chosen.findIndex(x => x.key === pl.key) : -1;
+        const isPicked = pickedIdx !== -1;
+        const ok = Boolean(pl);
         const occId = uiZone === 'emz'
           ? duelState.emz[uiSlot]
           : (uiZone === 'field' ? duelState.players[uiSide].zones.field : duelState.players[uiSide].zones[uiZone][uiSlot]);
@@ -7865,10 +8997,10 @@ end
         const pub = occ && isCardPublicToPlayer(occ);
         const isLnk = uiZone === 'mmz' && linked[uiSide] && linked[uiSide].has(uiSlot);
         return `
-          <button type="button" class="mdd-slot-pick ${ok ? 'is-ok' : 'is-off'}" ${ok ? `data-dpick-uikey="${uiKey}"` : 'disabled'}>
+          <button type="button" class="mdd-slot-pick ${isPicked ? 'is-picked' : (ok ? 'is-ok' : 'is-off')}" ${ok ? `data-dpick-uikey="${uiKey}"` : 'disabled'}>
             ${occ && pub ? `<img class="mdd-slot-occ-img" src="${getCardPrimaryImg(occ.cardId, 'thumb', occ.owner)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${resolveDuelArtId(occ.cardId, occ.owner)})">` : ''}
             <span class="mdd-slot-pick-lbl">${esc(lbl)}</span>
-            ${ok && isLnk ? `<span class="mdd-slot-badge b-lnk">${t('箭頭指向', '箭头指向')}</span>` : ''}
+            ${isPicked ? `<span class="mdd-pick-order">#${pickedIdx + 1}</span>` : (ok && isLnk ? `<span class="mdd-slot-badge b-lnk">${t('箭頭指向', '箭头指向')}</span>` : '')}
           </button>
         `;
       };
@@ -7882,7 +9014,7 @@ end
         rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'stz', i, `對手 S${i + 1}`)).join('')}</div>`);
         rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'mmz', i, `對手 M${i + 1}`)).join('')}</div>`);
       }
-      if (hasSelfM || (!hasSelfSt && !hasOpp)) {
+      if (hasSelfM || hasOppEmz || (!hasSelfSt && !hasOpp)) {
         rows.push(`
           <div class="mdd-slot-pick-row">
             <div class="mdd-slot-pick-spacer"></div>
@@ -7891,8 +9023,10 @@ end
             ${makeSlotBtn(0, 'emz', 1, 'EMZ 2')}
             <div class="mdd-slot-pick-spacer"></div>
           </div>
-          <div class="mdd-slot-pick-row">${[0, 1, 2, 3, 4].map(i => makeSlotBtn(0, 'mmz', i, `M${i + 1}`)).join('')}</div>
         `);
+      }
+      if (hasSelfM || (!hasSelfSt && !hasOpp)) {
+        rows.push(`<div class="mdd-slot-pick-row">${[0, 1, 2, 3, 4].map(i => makeSlotBtn(0, 'mmz', i, `M${i + 1}`)).join('')}</div>`);
       }
       if (hasSelfSt) {
         rows.push(`<div class="mdd-slot-pick-row">${[0, 1, 2, 3, 4].map(i => makeSlotBtn(0, 'stz', i, `S${i + 1}`)).join('')}</div>`);
@@ -7917,6 +9051,12 @@ end
         btn.addEventListener('click', () => {
           const pl = placeByUi.get(btn.dataset.dpickUikey);
           if (!pl) return;
+          const existIdx = pr._chosen.findIndex(x => x.key === pl.key);
+          if (existIdx !== -1) {
+            pr._chosen.splice(existIdx, 1);
+            renderPromptModal();
+            return;
+          }
           pr._chosen.push(pl);
           if (pr._chosen.length >= pr.count) {
             resolveActivePrompt(pr._chosen.map(x => x.ocgPlace));
@@ -8020,7 +9160,9 @@ end
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const cCode = Number(btn.dataset.mpickPeek || 0);
-          pr._peekCode = pr._peekCode === cCode ? 0 : cCode;
+          const opening = pr._peekCode !== cCode;
+          pr._peekCode = opening ? cCode : 0;
+          if (opening) pr._scrollToTopOnce = true;
           if (cCode > 0) {
             previewCardCode = cCode;
             lastInspectedCode = cCode;
@@ -8061,6 +9203,7 @@ end
           resolveActivePrompt(pr._picked.slice());
         }
       });
+      restorePromptScroll();
       return;
     }
 
@@ -8121,7 +9264,7 @@ end
             <div class="mdd-zone-grid">${unselTiles}${selTiles}</div>
           </div>
           <div class="mdd-modal-foot">
-            ${pr.canCancel && unselLen === 0 ? `<button type="button" class="mdd-btn" id="mddUnselCancelBtn">${t('取消', '取消')}</button>` : ''}
+            ${pr.canCancel && !pr.canFinish ? `<button type="button" class="mdd-btn" id="mddUnselCancelBtn">${t('取消', '取消')}</button>` : ''}
             ${pr.canFinish ? `<button type="button" class="mdd-btn mdd-btn-primary" id="mddUnselFinishBtn">${t('確認完成', '确认完成')}</button>` : ''}
           </div>
         </div>
@@ -8131,7 +9274,9 @@ end
         btn.addEventListener('click', (e) => {
           e.stopPropagation();
           const cCode = Number(btn.dataset.mpickPeek || 0);
-          pr._peekCode = pr._peekCode === cCode ? 0 : cCode;
+          const opening = pr._peekCode !== cCode;
+          pr._peekCode = opening ? cCode : 0;
+          if (opening) pr._scrollToTopOnce = true;
           if (cCode > 0) {
             previewCardCode = cCode;
             lastInspectedCode = cCode;
@@ -8160,14 +9305,18 @@ end
       if (cancelBtn) cancelBtn.addEventListener('click', () => resolveActivePrompt(null));
       const finishBtn = document.getElementById('mddUnselFinishBtn');
       if (finishBtn) finishBtn.addEventListener('click', () => resolveActivePrompt(null));
+      restorePromptScroll();
       return;
     }
 
     // 9. SELECT_TRIBUTE 上級召喚解放選卡
     if (pr.kind === 'pick_tribute') {
       if (!pr._picked) pr._picked = [];
-      const curParamSum = pr._picked.reduce((acc, i) => acc + Math.max(1, Number(pr.selects[i].release_param || 1)), 0);
-      const isReady = curParamSum >= pr.min && pr._picked.length <= pr.max;
+      const minT = Math.max(1, Number(pr.min || 1));
+      const maxT = Math.max(minT, Number(pr.max || minT));
+      const tribEval = evaluateTributeSelection(pr.selects, pr._picked, minT, maxT);
+      const isReady = tribEval.ok;
+      const tribRangeTxt = minT === maxT ? `${minT}` : `${minT}~${maxT}`;
 
       const tiles = pr.selects.map((c, idx) => {
         const pOrder = pr._picked.indexOf(idx);
@@ -8176,11 +9325,13 @@ end
         const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
         const cSide = c.controller !== undefined ? toUiSide(c.controller) : 0;
         const cArtId = resolveDuelArtId(c.code, cSide);
+        const pVals = getPackedParamValues(c.release_param, 1);
+        const pBadge = pVals.length > 1 || pVals[0] > 1 ? ` · ${pVals.join('/')}${t('祭', '祭')}` : '';
         return `
           <div class="mdd-zone-tile ${pOrder !== -1 ? 'is-selected-pick' : ''}" data-mtrib-idx="${idx}">
             <div class="mdd-zone-thumb">
               ${pub ? `<img class="mdd-card-img" src="${getCardPrimaryImg(c.code, 'thumb', cSide)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cArtId})">` : '<div class="mdd-card-back"></div>'}
-              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">${esc(zTag)}</span>
+              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">${esc(zTag + pBadge)}</span>
               ${pOrder !== -1 ? `<span class="mdd-pick-order">#${pOrder + 1}</span>` : ''}
             </div>
             <div class="mdd-zone-name">${esc(name)}</div>
@@ -8190,7 +9341,13 @@ end
 
       backdrop.innerHTML = `
         <div class="mdd-modal">
-          <div class="mdd-modal-head"><strong>${esc(pr.title)}</strong>${peekFieldBtnHtml}</div>
+          <div class="mdd-modal-head">
+            <strong>${esc(pr.title)}</strong>
+            <div class="mdd-modal-head-right">
+              <span class="mdd-pick-count">${t('祭品', '祭品')} ${tribEval.minSum === tribEval.maxSum ? tribEval.minSum : `${tribEval.minSum}~${tribEval.maxSum}`} / ${tribRangeTxt}</span>
+              ${peekFieldBtnHtml}
+            </div>
+          </div>
           <div class="mdd-modal-body"><div class="mdd-zone-grid">${tiles}</div></div>
           <div class="mdd-modal-foot">
             ${pr.canCancel ? `<button type="button" class="mdd-btn" id="mddTribCancelBtn">${t('取消', '取消')}</button>` : ''}
@@ -8203,7 +9360,7 @@ end
           const idx = Number(tile.dataset.mtribIdx);
           const pos = pr._picked.indexOf(idx);
           if (pos !== -1) pr._picked.splice(pos, 1);
-          else if (pr._picked.length < pr.max) pr._picked.push(idx);
+          else if (pr._picked.length < maxT) pr._picked.push(idx);
           renderPromptModal();
         });
       });
@@ -8211,6 +9368,7 @@ end
       document.getElementById('mddTribOkBtn').addEventListener('click', () => {
         if (isReady) resolveActivePrompt(pr._picked.slice());
       });
+      restorePromptScroll();
       return;
     }
 
@@ -8224,40 +9382,43 @@ end
       const minExtra = Math.max(0, rawMin);
       const rawMax = Number(pr.msg.max || 0);
       const maxExtra = rawMax > 0 ? Math.max(minExtra, rawMax) : Math.max(minExtra, pool.length);
-      const exactOnly = Number(pr.msg.select_max) !== 0;
+      // ygopro-core 協議：select_max === 0 為剛好等於 (SelectWithSumEqual)，select_max === 1 為大於等於 (SelectWithSumGreater)
+      const exactOnly = Number(pr.msg.select_max) === 0;
 
-      const computePickedSums = () => {
-        let sums = [must.reduce((a, m) => a + (m.amount & 0xffff), 0)];
-        for (const pIdx of pr._picked) {
-          const item = pool[pIdx];
-          if (!item) continue;
-          const v1 = item.amount & 0xffff;
-          const v2 = (item.amount >>> 16) & 0xffff;
-          const next = [];
-          for (const s of sums) {
-            next.push(s + v1);
-            if (v2 > 0 && v2 !== v1) next.push(s + v2);
-          }
-          sums = next;
-        }
-        return sums;
-      };
-      const curSums = computePickedSums();
+      const sumEval = evaluateSelectSumSelection(must, pool, pr._picked, target, exactOnly);
       const isReady = pr._picked.length >= minExtra
         && pr._picked.length <= maxExtra
-        && curSums.some(s => (exactOnly ? s === target : s >= target));
-      const curSumDisplay = curSums.length > 0 ? Math.max(...curSums) : 0;
+        && sumEval.ok;
+      const curSumDisplay = sumEval.displaySum;
+
+      const mustTiles = must.map((c) => {
+        const name = getCardNameByCode(c.code);
+        const cSide = c.controller !== undefined ? toUiSide(c.controller) : 0;
+        const cArtId = resolveDuelArtId(c.code, cSide);
+        const lvTxt = getPackedParamValues(c.amount, 0).join('/');
+        return `
+          <div class="mdd-zone-tile is-selected-pick" style="opacity:0.92;cursor:default;">
+            <div class="mdd-zone-thumb">
+              <img class="mdd-card-img" src="${getCardPrimaryImg(c.code, 'thumb', cSide)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cArtId})">
+              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">LV ${lvTxt}</span>
+              <span class="mdd-pick-order">${t('必選', '必选')}</span>
+            </div>
+            <div class="mdd-zone-name">${esc(name)}</div>
+          </div>
+        `;
+      }).join('');
 
       const tiles = pool.map((c, idx) => {
         const pOrder = pr._picked.indexOf(idx);
         const name = getCardNameByCode(c.code);
         const cSide = c.controller !== undefined ? toUiSide(c.controller) : 0;
         const cArtId = resolveDuelArtId(c.code, cSide);
+        const lvTxt = getPackedParamValues(c.amount, 0).join('/');
         return `
           <div class="mdd-zone-tile ${pOrder !== -1 ? 'is-selected-pick' : ''}" data-msum-idx="${idx}">
             <div class="mdd-zone-thumb">
               <img class="mdd-card-img" src="${getCardPrimaryImg(c.code, 'thumb', cSide)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cArtId})">
-              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">LV ${c.amount & 0xffff}</span>
+              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">LV ${lvTxt}</span>
               ${pOrder !== -1 ? `<span class="mdd-pick-order">#${pOrder + 1}</span>` : ''}
             </div>
             <div class="mdd-zone-name">${esc(name)}</div>
@@ -8274,7 +9435,7 @@ end
               ${peekFieldBtnHtml}
             </div>
           </div>
-          <div class="mdd-modal-body"><div class="mdd-zone-grid">${tiles}</div></div>
+          <div class="mdd-modal-body"><div class="mdd-zone-grid">${mustTiles}${tiles}</div></div>
           <div class="mdd-modal-foot">
             <button type="button" class="mdd-btn" id="mddSumAutoBtn">${t('自動配對素材', '自动配对素材')}</button>
             <button type="button" class="mdd-btn mdd-btn-primary" id="mddSumOkBtn" ${isReady ? '' : 'disabled'}>${t('確認素材', '确认素材')}</button>
@@ -8297,6 +9458,213 @@ end
           resolveActivePrompt([...mustIndices, ...pr._picked.map(i => must.length + i)]);
         }
       });
+      restorePromptScroll();
+      return;
+    }
+
+    // 10.5 SORT_CARD / SORT_CHAIN 手動排序彈窗
+    if (pr.kind === 'pick_sort') {
+      const cards = pr.cards || [];
+      if (!Array.isArray(pr._order) || pr._order.length !== cards.length) {
+        pr._order = cards.map((_, i) => i);
+      }
+      const peekCode = Number(pr._peekCode || 0);
+      const swapPos = (pr._swapPos !== undefined && pr._swapPos !== null) ? Number(pr._swapPos) : -1;
+      const headTitle = pr.isChainSort
+        ? t('請自訂連鎖發動順序 (SORT CHAIN)', '请自定义连锁发动顺序 (SORT CHAIN)')
+        : t('請調整卡片排列順序 (SORT CARD)', '请调整卡片排列顺序 (SORT CARD)');
+      const subHint = pr.isChainSort
+        ? t('#1 為最先進入連鎖（CL1），數字越大越後發動、越先結算；按 ◀ ▶ 或點擊兩張卡片直接交換順序', '#1 为最先进入连锁（CL1），数字越大越后发动、越先结算；按 ◀ ▶ 或点击两张卡片直接交换顺序')
+        : t('#1 為最先／最上方位置，按 ◀ ▶ 或點擊兩張卡片直接交換順序', '#1 为最先／最上方位置，按 ◀ ▶ 或点击两张卡片直接交换顺序');
+
+      const tilesHtml = pr._order.map((origIdx, posIdx) => {
+        const c = cards[origIdx] || {};
+        const pub = Number(c.code || 0) > 0;
+        const name = pub ? getCardNameByCode(c.code) : t('裡側卡片', '里侧卡片');
+        const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
+        const cSide = c.controller !== undefined ? toUiSide(c.controller) : 0;
+        const cArtId = resolveDuelArtId(c.code, cSide);
+        return `
+          <div class="mdd-zone-tile mdd-sort-tile ${swapPos === posIdx ? 'is-swap-src' : ''}" data-dsort-pos="${posIdx}">
+            <div class="mdd-zone-thumb">
+              ${pub ? `<img class="mdd-card-img" src="${getCardPrimaryImg(c.code, 'thumb', cSide)}" alt="${esc(name)}" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cArtId})">` : '<div class="mdd-card-back"></div>'}
+              <span class="mdd-pick-order">#${posIdx + 1}</span>
+              <span class="mdd-tag tag-ov" style="bottom:3px;left:3px;top:auto;">${esc(zTag)}</span>
+            </div>
+            <div class="mdd-zone-name">${esc(name)}</div>
+            <div class="mdd-sort-ctrl-row">
+              <button type="button" class="mdd-sort-mv-btn" data-dsort-mv="${posIdx}:-1" ${posIdx === 0 ? 'disabled' : ''}>◀</button>
+              <button type="button" class="mdd-sort-mv-btn" data-dsort-mv="${posIdx}:1" ${posIdx === pr._order.length - 1 ? 'disabled' : ''}>▶</button>
+            </div>
+            ${pub ? `<button type="button" class="mdd-tile-effect-btn ${peekCode === c.code ? 'is-open' : ''}" data-dsort-peek="${c.code}">${peekCode === c.code ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</button>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      backdrop.innerHTML = `
+        <div class="mdd-modal">
+          <div class="mdd-modal-head">
+            <strong>${esc(headTitle)}</strong>
+            <div class="mdd-modal-head-right">${peekFieldBtnHtml}</div>
+          </div>
+          <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.6rem;">
+            <div class="mdd-chain-alert" style="margin-bottom:0;">${esc(subHint)}</div>
+            ${peekCode > 0 ? `<div class="mdd-stack-preview-pane">${buildCardDetailBodyHtml(null, peekCode)}</div>` : ''}
+            <div class="mdd-zone-grid">${tilesHtml}</div>
+          </div>
+          <div class="mdd-modal-foot">
+            <button type="button" class="mdd-btn" id="mddSortDefaultBtn">${t('使用預設順序', '使用默认顺序')}</button>
+            <button type="button" class="mdd-btn" id="mddSortReverseBtn">⇄ ${t('反轉順序', '反转顺序')}</button>
+            <button type="button" class="mdd-btn mdd-btn-primary" id="mddSortConfirmBtn">${t('確認順序', '确认顺序')}</button>
+          </div>
+        </div>
+      `;
+
+      backdrop.querySelectorAll('[data-dsort-pos]').forEach(tile => {
+        tile.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          const pos = Number(tile.dataset.dsortPos);
+          if (pr._swapPos === undefined || pr._swapPos === null || pr._swapPos < 0) {
+            pr._swapPos = pos;
+          } else if (Number(pr._swapPos) === pos) {
+            pr._swapPos = -1;
+          } else {
+            const fromPos = Number(pr._swapPos);
+            const tmp = pr._order[fromPos];
+            pr._order[fromPos] = pr._order[pos];
+            pr._order[pos] = tmp;
+            pr._swapPos = -1;
+          }
+          renderPromptModal();
+        });
+      });
+      backdrop.querySelectorAll('[data-dsort-mv]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const [posStr, deltaStr] = btn.dataset.dsortMv.split(':');
+          const pos = Number(posStr);
+          const next = pos + Number(deltaStr);
+          if (next >= 0 && next < pr._order.length) {
+            const tmp = pr._order[pos];
+            pr._order[pos] = pr._order[next];
+            pr._order[next] = tmp;
+            pr._swapPos = -1;
+            renderPromptModal();
+          }
+        });
+      });
+      backdrop.querySelectorAll('[data-dsort-peek]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cCode = Number(btn.dataset.dsortPeek || 0);
+          pr._peekCode = pr._peekCode === cCode ? 0 : cCode;
+          renderPromptModal();
+        });
+      });
+      document.getElementById('mddSortDefaultBtn').addEventListener('click', () => resolveActivePrompt(null));
+      document.getElementById('mddSortReverseBtn').addEventListener('click', () => {
+        pr._order.reverse();
+        pr._swapPos = -1;
+        renderPromptModal();
+      });
+      document.getElementById('mddSortConfirmBtn').addEventListener('click', () => {
+        // ygopro-core MSG_SORT_CARD/SORT_CHAIN: response[origIdx] = newPos (0..n-1)
+        const orderResponse = new Array(cards.length).fill(0);
+        pr._order.forEach((origIdx, newPos) => {
+          orderResponse[origIdx] = newPos;
+        });
+        resolveActivePrompt(orderResponse);
+      });
+      restorePromptScroll();
+      return;
+    }
+
+    // 10.6 SELECT_COUNTER 移除指示物選卡彈窗
+    if (pr.kind === 'pick_counter') {
+      const cards = pr.cards || [];
+      const need = Math.max(1, Number(pr.count || 1));
+      if (!Array.isArray(pr._alloc) || pr._alloc.length !== cards.length) {
+        pr._alloc = cards.map(() => 0);
+      }
+      const sumAlloc = pr._alloc.reduce((a, b) => a + b, 0);
+      const isReady = sumAlloc === need;
+
+      const rowsHtml = cards.map((c, idx) => {
+        const cur = Number(pr._alloc[idx] || 0);
+        const maxHold = Math.max(0, Number(c.count || 0));
+        const name = Number(c.code || 0) > 0 ? getCardNameByCode(c.code) : t('場上卡片', '场上卡片');
+        const zTag = c._zTag || formatZoneShort(c.controller, c.location, c.sequence);
+        const cSide = c.controller !== undefined ? toUiSide(c.controller) : 0;
+        const cArtId = resolveDuelArtId(c.code, cSide);
+        return `
+          <div class="mdd-counter-row ${cur > 0 ? 'has-alloc' : ''}">
+            <img class="mdd-counter-thumb" src="${getCardPrimaryImg(c.code, 'thumb', cSide)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${cArtId})">
+            <div class="mdd-counter-info">
+              <strong>${esc(name)}</strong>
+              <span>【${esc(zTag)}】· ${t('目前持有', '当前持有')} ${maxHold} ${t('個', '个')}</span>
+            </div>
+            <div class="mdd-counter-stepper">
+              <button type="button" class="mdd-counter-step-btn" data-dcnt-step="${idx}:-1" ${cur <= 0 ? 'disabled' : ''}>−</button>
+              <strong class="mdd-counter-val">${cur}</strong>
+              <button type="button" class="mdd-counter-step-btn" data-dcnt-step="${idx}:1" ${(cur >= maxHold || sumAlloc >= need) ? 'disabled' : ''}>＋</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      backdrop.innerHTML = `
+        <div class="mdd-modal">
+          <div class="mdd-modal-head">
+            <strong>${t('請選擇要移除的', '请选择要移除的')}「${esc(pr.counterName || t('指示物', '指示物'))}」</strong>
+            <div class="mdd-modal-head-right">
+              <span class="mdd-pick-count">${t('已分配', '已分配')} ${sumAlloc} / ${need}</span>
+              ${peekFieldBtnHtml}
+            </div>
+          </div>
+          <div class="mdd-modal-body" style="display:flex;flex-direction:column;gap:0.55rem;">
+            ${rowsHtml}
+          </div>
+          <div class="mdd-modal-foot">
+            <button type="button" class="mdd-btn" id="mddCntResetBtn">${t('重設', '重设')}</button>
+            <button type="button" class="mdd-btn" id="mddCntAutoBtn">${t('自動分配', '自动分配')}</button>
+            <button type="button" class="mdd-btn mdd-btn-primary" id="mddCntOkBtn" ${isReady ? '' : 'disabled'}>${t('確認移除', '确认移除')}</button>
+          </div>
+        </div>
+      `;
+
+      backdrop.querySelectorAll('[data-dcnt-step]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const [iStr, dStr] = btn.dataset.dcntStep.split(':');
+          const i = Number(iStr);
+          const d = Number(dStr);
+          const maxHold = Math.max(0, Number(cards[i].count || 0));
+          const curSum = pr._alloc.reduce((a, b) => a + b, 0);
+          const next = pr._alloc[i] + d;
+          if (next >= 0 && next <= maxHold && (d < 0 || curSum < need)) {
+            pr._alloc[i] = next;
+            renderPromptModal();
+          }
+        });
+      });
+      document.getElementById('mddCntResetBtn').addEventListener('click', () => {
+        pr._alloc = cards.map(() => 0);
+        renderPromptModal();
+      });
+      document.getElementById('mddCntAutoBtn').addEventListener('click', () => {
+        let rem = need;
+        pr._alloc = cards.map(c => {
+          const take = Math.min(rem, Number(c.count || 0));
+          rem -= take;
+          return take;
+        });
+        renderPromptModal();
+      });
+      document.getElementById('mddCntOkBtn').addEventListener('click', () => {
+        if (pr._alloc.reduce((a, b) => a + b, 0) === need) {
+          resolveActivePrompt(pr._alloc.slice());
+        }
+      });
+      restorePromptScroll();
       return;
     }
 
@@ -8340,9 +9708,10 @@ end
       return;
     }
 
-    // 11. SELECT_OPTION / 宣言選項清單 (顯示卡片來源與卡片效果上的實際選項原文)
+    // 11. SELECT_OPTION / 宣言選項清單 (顯示卡片來源、精準效果選項與完整卡片效果參考)
     if (pr.kind === 'pick_option') {
       const optCardName = pr.code > 0 ? getCardNameByCode(pr.code) : '';
+      const optMeta = pr.code > 0 ? getCardMeta(pr.code) : null;
       const headTxt = pr.headTitle || (optCardName
         ? `${t('請選擇「', '请选择「')}${optCardName}${t('」要適用的效果', '」要适用的效果')}`
         : t('請選擇要適用的效果或選項', '请选择要适用的效果或选项'));
@@ -8360,6 +9729,12 @@ end
               </div>
             ` : ''}
             ${pr.options.map(o => `<button type="button" class="mdd-bullet-choice" data-dopt-idx="${o.idx}">${esc(o.label)}</button>`).join('')}
+            ${optMeta ? `
+              <div class="mdd-detail-box" style="margin-top:0.2rem;">
+                <div class="mdd-detail-lbl">${t('完整卡片效果', '完整卡片效果')}</div>
+                <div style="max-height:170px;overflow-y:auto;">${renderStructuredDetailSectionHtml(optMeta, 'monster', 0)}</div>
+              </div>
+            ` : ''}
           </div>
         </div>
       `;
@@ -8480,16 +9855,57 @@ end
       }
 
       const inspectStackCode = Number(pr._inspectStackCode || 0);
+      const renderTargetInlineTxt = (tg) => {
+        const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic;
+        const nm = (canSee && tg.code > 0) ? `「${getCardNameByCode(tg.code)}」` : t('裡側卡片', '里侧卡片');
+        return `【${tg.zTag}】${nm}`;
+      };
+      const topTargets = (top && Array.isArray(top.targets) && top.targets.length > 0) ? top.targets : [];
+      const targetBannerHtml = topTargets.length > 0
+        ? `<div class="mdd-chain-targets-box">
+            <div class="mdd-chain-targets-head">🎯 ${top.controller === 1 ? t('對手指定了以下對象卡片', '对手指定了以下对象卡片') : t('已指定以下對象卡片', '已指定以下对象卡片')}</div>
+            <div class="mdd-chain-targets-row">
+              ${topTargets.map(tg => {
+                const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic;
+                const tCode = canSee ? Number(tg.code || 0) : 0;
+                const tName = tCode > 0 ? getCardNameByCode(tCode) : t('裡側卡片', '里侧卡片');
+                const tArtId = tCode > 0 ? resolveDuelArtId(tCode, tg.uiSide) : 0;
+                const isSelfTgt = tg.uiSide === 0;
+                return `
+                  <div class="mdd-target-chip ${isSelfTgt ? 'is-self-target' : 'is-opp-target'} ${inspectStackCode === tCode && tCode > 0 ? 'is-inspecting' : ''}" ${tCode > 0 ? `data-dchain-stack-code="${tCode}"` : ''}>
+                    <div class="mdd-target-chip-thumb">
+                      ${tCode > 0
+                        ? `<img class="mdd-card-img" src="${getCardPrimaryImg(tCode, 'thumb', tg.uiSide)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${tArtId})">`
+                        : '<div class="mdd-card-back"></div>'}
+                    </div>
+                    <div class="mdd-target-chip-info">
+                      <span class="mdd-target-chip-zone">${esc(tg.zTag)}${!tg.isFaceUp && tCode > 0 ? ` (${t('裡側', '里侧')})` : ''}</span>
+                      <strong>${esc(tName)}</strong>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>`
+        : '';
+
       const stackHtml = stack.length > 0
         ? `<div class="mdd-chain-stack-box">
-            ${stack.map(l => `
+            ${stack.map(l => {
+              const lTargetsTxt = (Array.isArray(l.targets) && l.targets.length > 0)
+                ? `<span class="mdd-chain-row-tgt">🎯 ${esc(l.targets.map(renderTargetInlineTxt).join('、'))}</span>`
+                : '';
+              return `
               <div class="mdd-chain-stack-row is-clickable-row ${inspectStackCode === l.cardId ? 'is-inspecting' : ''}" data-dchain-stack-code="${l.cardId}">
                 <span class="mdd-chain-cl-tag">CL${l.linkNo}</span>
                 <span class="mdd-chain-who-tag ${l.controller === 0 ? 'who-self' : 'who-opp'}">${esc(getPlayerName(l.controller))}</span>
-                <strong style="flex:1;min-width:0;">${esc(l.cardName)}${l.clauseSym ? ` ${esc(l.clauseSym)}` : ''}</strong>
+                <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;">
+                  <strong>${esc(l.cardName)}${l.clauseSym ? ` ${esc(l.clauseSym)}` : ''}</strong>
+                  ${lTargetsTxt}
+                </div>
                 ${l.cardId > 0 ? `<span class="mdd-stack-peek-hint">${inspectStackCode === l.cardId ? t('收起效果', '收起效果') : t('查看效果', '查看效果')}</span>` : ''}
-              </div>
-            `).join('')}
+              </div>`;
+            }).join('')}
             ${inspectStackCode > 0 ? `<div class="mdd-stack-preview-pane">${buildCardDetailBodyHtml(null, inspectStackCode)}</div>` : ''}
           </div>`
         : '';
@@ -8506,6 +9922,7 @@ end
           <div class="mdd-modal-head"><strong>${esc(headLabel)}</strong>${peekFieldBtnHtml}</div>
           <div class="mdd-modal-body">
             ${stackHtml}
+            ${targetBannerHtml}
             <div class="mdd-chain-alert">${esc(topDesc)} ${esc(questionPrompt)}</div>
             <div class="mdd-zone-grid">
               ${pr.selects.map((s, oIdx) => {
@@ -8561,6 +9978,16 @@ end
     // 14. ANNOUNCE_CARD 宣言卡名搜尋視窗（保留輸入框不重建，完整支援中文注音／拼音 IME 組字）
     if (pr.kind === 'announce_card') {
       const app = getApp();
+      const matchesAnnounceQuery = (c, q) => {
+        if (!q) return true;
+        const fields = [
+          c && c.zh_tw && c.zh_tw.name,
+          c && c.zh_cn && c.zh_cn.name,
+          c && c.jp_name,
+          c && c.en_name
+        ];
+        return fields.some(f => f && String(f).toLowerCase().includes(q));
+      };
       const buildAnnounceMatchesHtml = (rawQuery) => {
         const q = (rawQuery || '').trim().toLowerCase();
         const matches = [];
@@ -8569,16 +9996,24 @@ end
             for (const cid of pr.matchingCardIds) {
               if (matches.length >= 24) break;
               const c = app.state.allCards.get(Number(cid));
-              if (!c) continue;
-              if (q && !c.zh_tw.name.toLowerCase().includes(q) && !c.zh_cn.name.toLowerCase().includes(q)) continue;
+              if (!c || !matchesAnnounceQuery(c, q)) continue;
               matches.push(c);
             }
-          } else if (ocgMod) {
+          } else if (pr.allowAnyCard || !Array.isArray(pr.opcodes) || pr.opcodes.length === 0) {
             for (const c of app.state.allCards.values()) {
               if (matches.length >= 24) break;
-              if (q && !c.zh_tw.name.toLowerCase().includes(q) && !c.zh_cn.name.toLowerCase().includes(q)) continue;
+              if (!matchesAnnounceQuery(c, q)) continue;
+              matches.push(c);
+            }
+          } else {
+            for (const c of app.state.allCards.values()) {
+              if (matches.length >= 24) break;
+              if (!matchesAnnounceQuery(c, q)) continue;
               const od = readOcgCardData(c.id);
-              if (ocgMod.cardMatchesOpcode(od, pr.opcodes)) {
+              const matched = ocgMod && typeof ocgMod.cardMatchesOpcode === 'function'
+                ? ocgMod.cardMatchesOpcode(od, pr.opcodes)
+                : evalCardMatchesOpcode(od, pr.opcodes);
+              if (matched) {
                 matches.push(c);
               }
             }

@@ -398,6 +398,9 @@
     if (activeModal && (activeModal.type === 'effectGuide' || activeModal.type === 'summonMat')) {
       closeModal();
     }
+    if (selectedInstId && !simState.cards[selectedInstId]) {
+      selectedInstId = null;
+    }
     renderAll();
   }
 
@@ -2723,7 +2726,14 @@
     triggerQueue = [];
     summonMatState = null;
     effectGuideState = null;
+    pickPosState = null;
+    zoneBatchPicked.clear();
     mobileSidebarOpen = false;
+    const modalBackdrop = document.getElementById('simModalBackdrop');
+    if (modalBackdrop) {
+      modalBackdrop.classList.remove('active');
+      modalBackdrop.innerHTML = '';
+    }
     root.classList.remove('active');
     root.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
@@ -4406,10 +4416,29 @@
         `=== ${simState.deckName} ${t('演牌紀錄', '演牌纪录')} ===`,
         ...simState.logs.map(l => `${String(l.step).padStart(2, '0')}. ${l.text}`)
       ].join('\n');
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => toast(t('已複製 Combo 步驟文字', '已复制 Combo 步骤文字')));
+      const fallbackCopy = () => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-9999px';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          toast(ok ? t('已複製 Combo 步驟文字', '已复制 Combo 步骤文字') : t('瀏覽器不支援自動複製', '浏览器不支持自动复制'));
+        } catch (e) {
+          toast(t('瀏覽器不支援自動複製', '浏览器不支持自动复制'));
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+        navigator.clipboard.writeText(text)
+          .then(() => toast(t('已複製 Combo 步驟文字', '已复制 Combo 步骤文字')))
+          .catch(fallbackCopy);
       } else {
-        toast(t('瀏覽器不支援自動複製', '浏览器不支持自动复制'));
+        fallbackCopy();
       }
     });
 
@@ -4420,11 +4449,12 @@
         logs: simState.logs,
         finalState: simState
       }, null, 2);
-      const blob = new Blob([payload], { type: 'application/json' });
+      const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${simState.deckName}_combo_log.json`;
+      const safeDeckName = String(simState.deckName || 'deck').trim().replace(/[\\/:*?"<>|]/g, '_') || 'deck';
+      a.download = `${safeDeckName}_combo_log.json`;
       a.click();
       URL.revokeObjectURL(url);
       toast(t('已下載路線 JSON 檔案', '已下载路线 JSON 文件'));

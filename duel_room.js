@@ -32,6 +32,7 @@
   let joinCodeInputVal = '';
   let netStatusText = '';
   let isConnecting = false;
+  let unloadNotified = false;
 
   // 網路連線實體
   let activeRole = null; // null | 'host' | 'guest'
@@ -494,12 +495,17 @@
 
   // ================= 房客／觀戰端接收邏輯 =================
   let joinWaitTimer = null;
+  let peerUnavailableTimer = null;
 
   function handleGuestReceive(fromId, type, payload) {
     if (type === 'ROOM_STATE_SYNC') {
       if (joinWaitTimer) {
         clearTimeout(joinWaitTimer);
         joinWaitTimer = null;
+      }
+      if (peerUnavailableTimer) {
+        clearTimeout(peerUnavailableTimer);
+        peerUnavailableTimer = null;
       }
       isConnecting = false;
       roomState = payload;
@@ -513,7 +519,11 @@
 
     if (type === 'KICKED') {
       toast(t('您已被房主移出房間', '您已被房主移出房间'));
+      if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
+        window.ygoDuel.close();
+      }
       teardownRoomConnection();
+      isOverlayOpen = true;
       renderRoomOverlay();
       return;
     }
@@ -575,6 +585,10 @@
       clearTimeout(joinWaitTimer);
       joinWaitTimer = null;
     }
+    if (peerUnavailableTimer) {
+      clearTimeout(peerUnavailableTimer);
+      peerUnavailableTimer = null;
+    }
     if (activeRole === 'host' && activeRoomCode) {
       sendEnvelopeFromHost(null, 'ROOM_CLOSED', {});
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
@@ -607,6 +621,7 @@
     activeRoomCode = '';
     roomState = null;
     isConnecting = false;
+    unloadNotified = false;
     netStatusText = '';
     renderFloatingRoomPill();
   }
@@ -787,6 +802,7 @@
             if (activeRole === 'guest' && roomState) {
               toast(t('與房主的連線已中斷', '与房主的连接已中断'));
               teardownRoomConnection();
+              isOverlayOpen = true;
               renderRoomOverlay();
             }
           });
@@ -802,9 +818,14 @@
               return;
             }
             if (!bcChannel || (err && err.type === 'peer-unavailable')) {
-              // 給同機 BroadcastChannel 一個短暫緩衝再回報失敗
-              setTimeout(() => {
-                if (activeRole === 'guest' && !roomState) {
+              // 給同機 BroadcastChannel 一個短暫緩衝再回報失敗（並檢查房號是否仍為此次嘗試）
+              if (peerUnavailableTimer) {
+                clearTimeout(peerUnavailableTimer);
+                peerUnavailableTimer = null;
+              }
+              peerUnavailableTimer = setTimeout(() => {
+                peerUnavailableTimer = null;
+                if (activeRole === 'guest' && activeRoomCode === code && !roomState) {
                   toast(t(`找不到房間 ${code} 或連線失敗，請確認房號是否正確`, `找不到房间 ${code} 或连接失败，请确认房号是否正确`));
                   teardownRoomConnection();
                   renderRoomOverlay();
@@ -984,6 +1005,7 @@
     const decks = (app && app.state && app.state.decks) ? app.state.decks : [];
     const curDeck = (app && app.state) ? app.state.deck : null;
     const covId = (app && app.getDeckCoverCardId && curDeck) ? app.getDeckCoverCardId(curDeck) : 0;
+    const covArtId = (covId > 0 && app && app.getDeckArtId) ? app.getDeckArtId(covId, curDeck) : covId;
     const mainCnt = curDeck ? (curDeck.main || []).reduce((a, b) => a + b.count, 0) : 0;
     const extraCnt = curDeck ? (curDeck.extra || []).reduce((a, b) => a + b.count, 0) : 0;
 
@@ -998,7 +1020,7 @@
           <label class="droom-lbl" for="droomDeckSelect">${t('出戰牌組與自選牌組代表圖示', '出战卡组与自选卡组代表图示')} (${t('主', '主')} ${mainCnt} / ${t('額', '额')} ${extraCnt})</label>
           <div class="droom-deck-picker-row">
             <div class="droom-cover-box" id="droomPickCoverBtn" title="${t('點擊自選此牌組的哪一張卡作為牌組圖示', '点击自选此卡组的哪一张卡作为卡组图示')}">
-              ${getCardThumbHtml(covId)}
+              ${getCardThumbHtml(covArtId)}
             </div>
             <div class="droom-deck-controls">
               <select id="droomDeckSelect" class="droom-select">
@@ -1228,7 +1250,7 @@
       if (isHost) {
         footerHtml = `
           <span class="droom-foot-hint">${canStart
-            ? t(`已選定「${memA.name}」VS「${memB.name}」，點擊右側按鈕即可開戰！`, `已选定「${memA.name}」VS「${memB.name}」，点击右侧按钮即可开战！`)
+            ? t(`已選定「${esc(memA.name)}」VS「${esc(memB.name)}」，點擊右側按鈕即可開戰！`, `已选定「${esc(memA.name)}」VS「${esc(memB.name)}」，点击右侧按钮即可开战！`)
             : t('等待另一位玩家加入房間並指派至「選手 1」與「選手 2」席位...', '等待另一位玩家加入房间并指派至「选手 1」与「选手 2」席位...')}</span>
           <button type="button" class="droom-btn droom-btn-gold" id="droomStartDuelBtn" ${canStart ? '' : 'disabled'}>
             ${t('開始房間對戰', '开始房间对战')}
@@ -1248,6 +1270,12 @@
         footerHtml = `<span class="droom-foot-hint">${mySeatTxt}</span>`;
       }
     }
+
+    const prevChatInp = document.getElementById('droomChatInp');
+    const savedChatDraft = prevChatInp ? prevChatInp.value : '';
+    const wasChatFocused = Boolean(prevChatInp && document.activeElement === prevChatInp);
+    const savedChatSelStart = wasChatFocused ? prevChatInp.selectionStart : null;
+    const savedChatSelEnd = wasChatFocused ? prevChatInp.selectionEnd : null;
 
     root.innerHTML = `
       <div class="droom-dialog" role="dialog" aria-modal="true">
@@ -1269,6 +1297,19 @@
     if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
 
     bindRoomOverlayEvents();
+
+    const nextChatInp = document.getElementById('droomChatInp');
+    if (nextChatInp && savedChatDraft) {
+      nextChatInp.value = savedChatDraft;
+    }
+    if (nextChatInp && wasChatFocused) {
+      nextChatInp.focus();
+      try {
+        if (savedChatSelStart !== null && savedChatSelEnd !== null) {
+          nextChatInp.setSelectionRange(savedChatSelStart, savedChatSelEnd);
+        }
+      } catch (e) {}
+    }
   }
 
   function bindRoomOverlayEvents() {
@@ -1530,7 +1571,8 @@
   if (!window.__droomUnloadBound) {
     window.__droomUnloadBound = true;
     const notifyBeforeLeave = () => {
-      if (!activeRoomCode) return;
+      if (!activeRoomCode || unloadNotified) return;
+      unloadNotified = true;
       try {
         if (activeRole === 'host') {
           sendEnvelopeFromHost(null, 'ROOM_CLOSED', {});

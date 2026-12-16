@@ -2415,6 +2415,7 @@
             namesLower.includes(lower) ||
             cnDescLower.includes(lower) ||
             (cachedTwDescLower && cachedTwDescLower.includes(lower)) ||
+            (cachedTwPdescLower && cachedTwPdescLower.includes(lower)) ||
             (card._extraCodesLower && card._extraCodesLower.some(a => a.includes(lower))) ||
             (card._aliases && card._aliases.some(a => a.toLowerCase().includes(lower)))
           );
@@ -2445,15 +2446,27 @@
               continue;
             }
 
-            // 字段 / 系列精準匹配
+            // 字段 / 系列精準匹配（同時涵蓋怪獸效果 desc 與靈擺效果 pdesc）
+            const cnPdesc = card.zh_cn.pdesc || '';
+            const twPdesc = card.zh_tw._pdesc || '';
             const archetypeMatch = nameMatch || posTokens.some(({ raw: tok }) =>
               card.zh_cn.desc.includes(`「${tok}」`) ||
               card.zh_cn.desc.includes(`『${tok}』`) ||
               card.zh_cn.desc.includes(`"${tok}"`) ||
+              (cnPdesc && (
+                cnPdesc.includes(`「${tok}」`) ||
+                cnPdesc.includes(`『${tok}』`) ||
+                cnPdesc.includes(`"${tok}"`)
+              )) ||
               (card.zh_tw._desc && (
                 card.zh_tw._desc.includes(`「${tok}」`) ||
                 card.zh_tw._desc.includes(`『${tok}』`) ||
                 card.zh_tw._desc.includes(`"${tok}"`)
+              )) ||
+              (twPdesc && (
+                twPdesc.includes(`「${tok}」`) ||
+                twPdesc.includes(`『${tok}』`) ||
+                twPdesc.includes(`"${tok}"`)
               ))
             );
             if (f.scope === 'archetype') {
@@ -3680,9 +3693,11 @@
     const target = state.decks.find(d => d.id === deckId);
     if (!target) return;
     state.activeDeckId = deckId;
+    state.sideSwapMode = false;
     saveDeckToStorage();
     renderDeckSelectOptions();
     renderDeckDrawer();
+    updateDeckCounter();
     refreshOpenCardViews();
     showToast(state.currentLang === 'zh_tw' ? `已切換至「${target.name}」` : `已切换至「${target.name}」`);
   }
@@ -3738,6 +3753,7 @@
       };
       state.decks.push(newDeck);
       state.activeDeckId = newDeck.id;
+      state.sideSwapMode = false;
       saveDeckToStorage();
       renderDeckSelectOptions();
       renderDeckDrawer();
@@ -3775,6 +3791,7 @@
     if (confirm(msg)) {
       state.decks = state.decks.filter(d => d.id !== state.activeDeckId);
       state.activeDeckId = state.decks[0].id;
+      state.sideSwapMode = false;
       saveDeckToStorage();
       renderDeckSelectOptions();
       renderDeckDrawer();
@@ -3812,6 +3829,7 @@
     };
     state.decks.push(newDeck);
     state.activeDeckId = newDeck.id;
+    state.sideSwapMode = false;
     saveDeckToStorage();
     renderDeckSelectOptions();
     renderDeckDrawer();
@@ -3921,28 +3939,67 @@
     return toUrlSafeBase64(JSON.stringify(payload));
   }
 
+  function encodeYdkeUrl(deckObj) {
+    const d = deckObj || state.deck;
+    const writePool = (items) => {
+      const ids = [];
+      for (const item of (items || [])) {
+        const baseId = Number(item && item.id);
+        const cnt = Math.min(3, Math.max(0, Math.floor(Number((item && item.count) || 0))));
+        if (!baseId || cnt <= 0) continue;
+        const passcode = (getDeckArtId(baseId, d) || baseId) >>> 0;
+        if (!passcode) continue;
+        for (let k = 0; k < cnt; k++) ids.push(passcode);
+      }
+      if (ids.length === 0) return '';
+      const bytes = new Uint8Array(ids.length * 4);
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i < ids.length; i++) {
+        view.setUint32(i * 4, ids[i], true);
+      }
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    };
+    return `ydke://${writePool(d.main)}!${writePool(d.extra)}!${writePool(d.side)}!`;
+  }
+
   function decodeYdkeUrl(ydkeStr) {
-    const body = String(ydkeStr || '').trim().replace(/^ydke:\/\//i, '');
+    let raw = String(ydkeStr || '').trim();
+    if (/%[0-9a-f]{2}/i.test(raw)) {
+      try { raw = decodeURIComponent(raw); } catch (e) { }
+    }
+    const body = raw.replace(/^ydke:\/\//i, '');
+    if (!body) return null;
     const parts = body.split('!');
-    if (parts.length < 3) return null;
+    if (parts.length < 1) return null;
     const readPool = (b64) => {
-      if (!b64) return [];
-      const bin = atob(b64);
+      const clean = String(b64 || '').trim().replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      if (!clean) return [];
+      let norm = clean;
+      while (norm.length % 4 !== 0) norm += '=';
+      const bin = atob(norm);
+      if (bin.length % 4 !== 0) throw new Error('Invalid ydke byte length');
       const counts = new Map();
       for (let i = 0; i + 3 < bin.length; i += 4) {
         const id = ((bin.charCodeAt(i)) | (bin.charCodeAt(i + 1) << 8) | (bin.charCodeAt(i + 2) << 16) | (bin.charCodeAt(i + 3) << 24)) >>> 0;
-        if (id > 0) counts.set(id, (counts.get(id) || 0) + 1);
+        if (id > 0) counts.set(id, Math.min(3, (counts.get(id) || 0) + 1));
       }
       return Array.from(counts.entries());
     };
+    const m = readPool(parts[0]);
+    const e = readPool(parts[1] || '');
+    const s = readPool(parts[2] || '');
+    if (m.length === 0 && e.length === 0 && s.length === 0) return null;
     return {
       v: 1,
       n: state.currentLang === 'zh_tw' ? '匯入的 YDKe 牌組' : '导入的 YDKe 卡组',
+      isDefaultName: true,
       c: 0,
       a: {},
-      m: readPool(parts[0]),
-      e: readPool(parts[1]),
-      s: readPool(parts[2])
+      m,
+      e,
+      s
     };
   }
 
@@ -3963,6 +4020,13 @@
       const m = txt.match(/[?&]deck=([^&#\s]+)/);
       if (m) token = decodeURIComponent(m[1]);
     }
+    if (/^ydke:\/\//i.test(token)) {
+      try { return decodeYdkeUrl(token); } catch (e) { return null; }
+    }
+    const embeddedYdke = txt.match(/ydke:\/\/[^\s"'<>]+/i);
+    if (embeddedYdke) {
+      try { return decodeYdkeUrl(embeddedYdke[0]); } catch (e) { }
+    }
     try {
       const parsed = JSON.parse(fromUrlSafeBase64(token));
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.m)) return null;
@@ -3981,13 +4045,22 @@
   }
 
   function buildShareDeckUrl(deckObj) {
-    const code = encodeDeckShareString(deckObj);
-    const base = `${window.location.origin}${window.location.pathname}`;
-    return `${base}?deck=${code}`;
+    return encodeYdkeUrl(deckObj);
   }
 
+  let isImportingSharedDeck = false;
+
   async function importSharedDeckObject(shared, mode = 'new') {
-    if (!shared) return false;
+    if (!shared || isImportingSharedDeck) return false;
+    isImportingSharedDeck = true;
+    try {
+      return await _importSharedDeckObjectInner(shared, mode);
+    } finally {
+      isImportingSharedDeck = false;
+    }
+  }
+
+  async function _importSharedDeckObjectInner(shared, mode = 'new') {
     const isTw = state.currentLang === 'zh_tw';
 
     // 解析不在本地主卡池內的 ID（特別是 ydke:// 內的異圖 Passcode 如 14558128、65741787），自動歸戶至標準卡號並保留異圖！
@@ -4008,6 +4081,19 @@
           if (Array.isArray(artArr) && artArr.includes(id) && state.allCards.has(canonId)) {
             hitCanon = canonId;
             break;
+          }
+        }
+        if (!hitCanon) {
+          for (const dk of (state.decks || [])) {
+            if (dk && dk.altArts && typeof dk.altArts === 'object') {
+              for (const [ck, av] of Object.entries(dk.altArts)) {
+                if (Number(av) === id && state.allCards.has(Number(ck))) {
+                  hitCanon = Number(ck);
+                  break;
+                }
+              }
+            }
+            if (hitCanon > 0) break;
           }
         }
         if (hitCanon > 0) {
@@ -4091,15 +4177,33 @@
     const extraMap = new Map();
     for (const item of [...hydratedMainRaw, ...hydratedExtraRaw]) {
       const target = (item.card && item.card.data && item.card.data.isExtra) ? extraMap : mainMap;
-      target.set(item.id, (target.get(item.id) || 0) + item.count);
+      target.set(item.id, Math.min(3, (target.get(item.id) || 0) + item.count));
     }
     const finalMain = Array.from(mainMap.entries()).map(([id, count]) => ({ id, count, card: state.allCards.get(id) }));
     const finalExtra = Array.from(extraMap.entries()).map(([id, count]) => ({ id, count, card: state.allCards.get(id) }));
-    const finalSide = aggregatePairs(shared.s);
+    // 跨區（主牌＋額外＋備牌）同名卡總張數上限 <= 3 張防呆
+    const usedTotalByCard = new Map();
+    for (const [id, cnt] of mainMap.entries()) usedTotalByCard.set(id, (usedTotalByCard.get(id) || 0) + cnt);
+    for (const [id, cnt] of extraMap.entries()) usedTotalByCard.set(id, (usedTotalByCard.get(id) || 0) + cnt);
+    const finalSide = [];
+    for (const item of aggregatePairs(shared.s)) {
+      const used = usedTotalByCard.get(item.id) || 0;
+      const allow = Math.min(item.count, Math.max(0, 3 - used));
+      if (allow > 0) {
+        finalSide.push({ id: item.id, count: allow, card: item.card });
+        usedTotalByCard.set(item.id, used + allow);
+      }
+    }
+    if (allRawIds.size > 0 && finalMain.length === 0 && finalExtra.length === 0 && finalSide.length === 0) {
+      showToast(isTw ? '匯入失敗：找不到對應的官方卡片，請確認連結是否完整或含自製卡號' : '导入失败：找不到对应的官方卡片，请确认链接是否完整或含自制卡号');
+      return false;
+    }
     const finalCover = rawToCanonical.get(Number(shared.c || 0)) || Number(shared.c || 0);
 
     if (mode === 'overwrite') {
-      state.deck.name = shared.n || state.deck.name;
+      if (!shared.isDefaultName && shared.n) {
+        state.deck.name = shared.n;
+      }
       state.deck.coverCardId = finalCover;
       state.deck.altArts = sanitizeAltArtsMap(mergedAltArts);
       state.deck.main = finalMain;
@@ -4124,6 +4228,7 @@
       state.decks.push(newDeck);
       state.activeDeckId = newDeck.id;
     }
+    state.sideSwapMode = false;
     saveDeckToStorage();
     renderDeckSelectOptions();
     renderDeckDrawer();
@@ -4182,8 +4287,21 @@
         </div>
       `;
       document.getElementById('btnShareImportCancel').addEventListener('click', closeDeckShareModal);
-      document.getElementById('btnShareImportOverwrite').addEventListener('click', () => importSharedDeckObject(incomingShared, 'overwrite'));
-      document.getElementById('btnShareImportNew').addEventListener('click', () => importSharedDeckObject(incomingShared, 'new'));
+      const btnOverwrite = document.getElementById('btnShareImportOverwrite');
+      const btnNew = document.getElementById('btnShareImportNew');
+      const runImportAction = async (mode) => {
+        if (isImportingSharedDeck) return;
+        if (btnOverwrite) btnOverwrite.disabled = true;
+        if (btnNew) btnNew.disabled = true;
+        try {
+          await importSharedDeckObject(incomingShared, mode);
+        } finally {
+          if (btnOverwrite) btnOverwrite.disabled = false;
+          if (btnNew) btnNew.disabled = false;
+        }
+      };
+      btnOverwrite.addEventListener('click', () => runImportAction('overwrite'));
+      btnNew.addEventListener('click', () => runImportAction('new'));
       modal.classList.add('open');
       return;
     }
@@ -4213,7 +4331,7 @@
           </div>
         </div>
 
-        <label class="deck-modal-label">${isTw ? '專屬分享網址（對方打開即可一鍵匯入整副牌組）：' : '专属分享网址（对方打开即可一键导入整副卡组）：'}</label>
+        <label class="deck-modal-label">${isTw ? '專屬 YDKe 分享連結（通用於本站與 YGOPro／EDOPro／MDPro3 等平台）：' : '专属 YDKe 分享链接（通用于本站与 YGOPro／EDOPro／MDPro3 等平台）：'}</label>
         <div class="share-url-row">
           <input type="text" class="share-url-input" id="deckShareUrlOutput" value="${escapeHtml(shareUrl)}" readonly>
           <button type="button" class="action-btn action-btn-primary" id="btnCopyDeckShareUrl">📋 ${isTw ? '複製連結' : '复制链接'}</button>
@@ -4221,9 +4339,9 @@
 
         <div class="share-divider"></div>
 
-        <label class="deck-modal-label" for="deckShareUrlImportInput">${isTw ? '或是貼上朋友分享的牌組連結（支援本站連結或 ydke://）：' : '或是贴上朋友分享的卡组链接（支持本站链接或 ydke://）：'}</label>
+        <label class="deck-modal-label" for="deckShareUrlImportInput">${isTw ? '或是貼上朋友分享的牌組連結（支援 ydke:// 或本站舊版連結）：' : '或是贴上朋友分享的卡组链接（支持 ydke:// 或本站旧版链接）：'}</label>
         <div class="share-url-row">
-          <input type="text" class="share-url-input" id="deckShareUrlImportInput" placeholder="https://...?deck=... 或 ydke://...">
+          <input type="text" class="share-url-input" id="deckShareUrlImportInput" placeholder="ydke://... 或 https://...?deck=...">
           <button type="button" class="action-btn" id="btnParseDeckShareUrl">📥 ${isTw ? '解析匯入' : '解析导入'}</button>
         </div>
       </div>
@@ -4232,9 +4350,9 @@
     const outInp = document.getElementById('deckShareUrlOutput');
     document.getElementById('btnCopyDeckShareUrl').addEventListener('click', () => {
       if (outInp) outInp.select();
-      copyToClipboard(shareUrl, isTw ? '已複製牌組分享連結' : '已复制卡组分享链接');
+      copyToClipboard(shareUrl, isTw ? '已複製 ydke:// 牌組連結' : '已复制 ydke:// 卡组链接');
     });
-    document.getElementById('btnParseDeckShareUrl').addEventListener('click', () => {
+    const triggerShareParse = () => {
       const raw = (document.getElementById('deckShareUrlImportInput')?.value || '').trim();
       const parsed = decodeDeckShareString(raw);
       if (!parsed) {
@@ -4242,7 +4360,17 @@
         return;
       }
       openDeckShareModal(parsed);
-    });
+    };
+    document.getElementById('btnParseDeckShareUrl').addEventListener('click', triggerShareParse);
+    const importInp = document.getElementById('deckShareUrlImportInput');
+    if (importInp) {
+      importInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          triggerShareParse();
+        }
+      });
+    }
     modal.classList.add('open');
   }
 
@@ -6541,6 +6669,16 @@
 
     stopScannerFrameLoop();
 
+    const applyScannedSearch = (qStr) => {
+      const cleanQ = String(qStr || '').trim();
+      const mainInput = document.getElementById('mainSearchInput');
+      const clearBtn = document.getElementById('searchClearBtn');
+      state.activeFilters.search = cleanQ;
+      if (mainInput) mainInput.value = cleanQ;
+      if (clearBtn) clearBtn.style.display = cleanQ ? 'inline-flex' : 'none';
+      performFilterAndRender();
+    };
+
     if (mode === 'passcode') {
       updateScannerStatus(`成功辨識卡密：${result}`, 'success');
       setTimeout(async () => {
@@ -6548,18 +6686,13 @@
         const cardId = Number(result);
         const card = matchedCard || state.allCards.get(cardId);
         if (card) {
-          const mainInput = document.getElementById('mainSearchInput');
-          if (mainInput) {
-            mainInput.value = card.zh_tw ? card.zh_tw.name : (card.zh_cn ? card.zh_cn.name : (card.en_name || card.jp_name));
-            performFilterAndRender();
-          }
+          const cardTitle = state.currentLang === 'zh_tw'
+            ? (card.zh_tw?.name || card.zh_cn?.name || card.en_name || card.jp_name)
+            : (card.zh_cn?.name || card.zh_tw?.name || card.en_name || card.jp_name);
+          applyScannedSearch(cardTitle);
           openCardDetailModal(card.id || cardId);
         } else {
-          const mainInput = document.getElementById('mainSearchInput');
-          if (mainInput) {
-            mainInput.value = result;
-            performFilterAndRender();
-          }
+          applyScannedSearch(result);
           showToast(`已找到卡密：${result}`);
         }
       }, 400);
@@ -6567,11 +6700,7 @@
       updateScannerStatus(`成功辨識卡名：${result}`, 'success');
       setTimeout(() => {
         closeScannerModal();
-        const mainInput = document.getElementById('mainSearchInput');
-        if (mainInput) {
-          mainInput.value = result;
-          performFilterAndRender();
-        }
+        applyScannedSearch(result);
         if (matchedCard && matchedCard.id) {
           openCardDetailModal(matchedCard.id);
         }
@@ -6750,21 +6879,24 @@
   function exportYDK() {
     let ydkContent = '#created by Yu-Gi-Oh Playtest Tool\n#main\n';
     for (const item of state.deck.main) {
+      const passcode = getDeckArtId(item.id, state.deck) || item.id;
       for (let i = 0; i < item.count; i++) {
-        ydkContent += `${String(item.id).padStart(8, '0')}\n`;
+        ydkContent += `${String(passcode).padStart(8, '0')}\n`;
       }
     }
     ydkContent += '#extra\n';
     for (const item of state.deck.extra) {
+      const passcode = getDeckArtId(item.id, state.deck) || item.id;
       for (let i = 0; i < item.count; i++) {
-        ydkContent += `${String(item.id).padStart(8, '0')}\n`;
+        ydkContent += `${String(passcode).padStart(8, '0')}\n`;
       }
     }
     ydkContent += '!side\n';
     if (state.deck.side) {
       for (const item of state.deck.side) {
+        const passcode = getDeckArtId(item.id, state.deck) || item.id;
         for (let i = 0; i < item.count; i++) {
-          ydkContent += `${String(item.id).padStart(8, '0')}\n`;
+          ydkContent += `${String(passcode).padStart(8, '0')}\n`;
         }
       }
     }
@@ -6785,7 +6917,7 @@
   async function importYDKFile(file) {
     if (!file) return;
     try {
-      const text = await file.text();
+      const text = (await file.text()).replace(/^\uFEFF/, '');
       const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 
       let section = 'main';
@@ -6794,15 +6926,16 @@
       const sideIds = [];
 
       for (const line of lines) {
-        if (line.startsWith('#main')) {
+        const low = line.toLowerCase();
+        if (low.startsWith('#main')) {
           section = 'main';
           continue;
         }
-        if (line.startsWith('#extra')) {
+        if (low.startsWith('#extra')) {
           section = 'extra';
           continue;
         }
-        if (line.startsWith('!side')) {
+        if (low.startsWith('!side')) {
           section = 'side';
           continue;
         }
@@ -6825,12 +6958,6 @@
 
       const totalCount = mainIds.length + extraIds.length + sideIds.length;
       showToast(state.currentLang === 'zh_tw' ? `正在載入 ${totalCount} 張卡片...` : `正在载入 ${totalCount} 张卡片...`);
-
-      state.deck.main = [];
-      state.deck.extra = [];
-      state.deck.side = [];
-      state.deck.coverCardId = 0;
-      state.deck.altArts = {};
 
       // 反查表：將 .ydk 裡的異圖 Passcode（例如 14558128）歸戶回標準卡號（14558127）並保留異圖設定
       const importedIdToCanonical = new Map();
@@ -6916,7 +7043,7 @@
       const allUniqueIds = Array.from(new Set([...mainIds, ...extraIds, ...sideIds]));
       await Promise.all(allUniqueIds.map(id => loadCardById(id)));
 
-      // 聚合 Main / Extra Deck（自動依卡片實際種類 isExtra 校正歸位，並將異圖卡號歸戶至標準卡號）
+      // 聚合 Main / Extra / Side Deck（自動依卡片實際種類 isExtra 校正歸位、歸戶異圖卡號，並嚴格限制跨區同名卡合計 ≤ 3 張）
       const mainCountMap = {};
       const extraCountMap = {};
       for (const rawId of [...mainIds, ...extraIds]) {
@@ -6929,22 +7056,33 @@
           mainCountMap[card.id] = (mainCountMap[card.id] || 0) + 1;
         }
       }
+      const usedByCode = new Map();
+      const claimCopies = (id, req) => {
+        const used = usedByCode.get(id) || 0;
+        const allow = Math.max(0, Math.min(3 - used, req));
+        if (allow > 0) usedByCode.set(id, used + allow);
+        return allow;
+      };
+      const nextMain = [];
+      const nextExtra = [];
       for (const idStr in mainCountMap) {
         const id = Number(idStr);
         const card = state.allCards.get(id);
-        if (card) {
-          state.deck.main.push({ id, count: mainCountMap[id], card });
+        const cnt = card ? claimCopies(id, mainCountMap[id]) : 0;
+        if (card && cnt > 0) {
+          nextMain.push({ id, count: cnt, card });
         }
       }
       for (const idStr in extraCountMap) {
         const id = Number(idStr);
         const card = state.allCards.get(id);
-        if (card) {
-          state.deck.extra.push({ id, count: extraCountMap[id], card });
+        const cnt = card ? claimCopies(id, extraCountMap[id]) : 0;
+        if (card && cnt > 0) {
+          nextExtra.push({ id, count: cnt, card });
         }
       }
 
-      // 聚合 Side Deck（同樣歸戶異圖卡號）
+      // 聚合 Side Deck（同樣歸戶異圖卡號，並扣除主／額外已佔用之同名張數）
       const sideCountMap = {};
       for (const rawId of sideIds) {
         const canonId = importedIdToCanonical.get(Number(rawId)) || Number(rawId);
@@ -6952,15 +7090,27 @@
           sideCountMap[canonId] = (sideCountMap[canonId] || 0) + 1;
         }
       }
+      const nextSide = [];
       for (const idStr in sideCountMap) {
         const id = Number(idStr);
         const card = state.allCards.get(id);
-        if (card) {
-          state.deck.side.push({ id, count: sideCountMap[id], card });
+        const cnt = card ? claimCopies(id, sideCountMap[id]) : 0;
+        if (card && cnt > 0) {
+          nextSide.push({ id, count: cnt, card });
         }
       }
 
+      if (nextMain.length === 0 && nextExtra.length === 0 && nextSide.length === 0) {
+        showToast(state.currentLang === 'zh_tw' ? '匯入失敗：.ydk 內找不到對應的官方卡片，原牌組未更動' : '导入失败：.ydk 内找不到对应的官方卡片，原卡组未改动');
+        return;
+      }
+
+      state.deck.main = nextMain;
+      state.deck.extra = nextExtra;
+      state.deck.side = nextSide;
+      state.deck.coverCardId = 0;
       state.deck.altArts = sanitizeAltArtsMap(importedAltArts);
+      state.sideSwapMode = false;
 
       if (file && file.name) {
         const baseName = file.name.replace(/\.ydk$/i, '').trim();
@@ -7041,11 +7191,17 @@
   function fallbackCopy(text, successMsg) {
     const ta = document.createElement('textarea');
     ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    let ok = false;
+    try { ok = Boolean(document.execCommand('copy')); } catch (e) { }
     document.body.removeChild(ta);
-    showToast(successMsg);
+    if (ok) showToast(successMsg);
   }
 
   function openLightbox(imgUrl, title, card) {
@@ -7923,6 +8079,7 @@
           state.deck.side = [];
           state.deck.coverCardId = 0;
           state.deck.altArts = {};
+          state.sideSwapMode = false;
           renderDeckDrawer();
           updateDeckCounter();
           refreshOpenCardViews();
@@ -8010,6 +8167,17 @@
       if (simRoot && simRoot.classList.contains('active')) return;
       const duelRoot = document.getElementById('mdDuelRoot');
       if (duelRoot && duelRoot.classList.contains('active')) return;
+
+      // 自選牌組圖示彈窗可在「對戰房間」上方開啟，須優先於 roomRoot 攔截 Escape
+      if (e.key === 'Escape') {
+        const coverM = document.getElementById('deckCoverPickerModal');
+        if (coverM && coverM.classList.contains('open')) {
+          e.stopImmediatePropagation();
+          closeDeckCoverPickerModal();
+          return;
+        }
+      }
+
       const roomRoot = document.getElementById('duelRoomRoot');
       if (roomRoot && roomRoot.classList.contains('active')) return;
 
@@ -8235,6 +8403,7 @@
       duplicateCurrentDeck,
       sortCurrentDeck,
       encodeDeckShareString,
+      encodeYdkeUrl,
       decodeDeckShareString,
       buildShareDeckUrl,
       openDeckShareModal,

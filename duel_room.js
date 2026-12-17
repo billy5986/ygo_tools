@@ -33,6 +33,7 @@
   let netStatusText = '';
   let isConnecting = false;
   let unloadNotified = false;
+  let guestLeftCurrentDuel = false;
 
   // 網路連線實體
   let activeRole = null; // null | 'host' | 'guest'
@@ -440,7 +441,7 @@
     }
   }
 
-  function removeGuestMember(clientId) {
+  function removeGuestMember(clientId, deferConnCloseMs = 0) {
     if (!roomState || clientId === localClientId) return;
     const idx = roomState.members.findIndex(m => m.clientId === clientId);
     if (idx === -1) return;
@@ -449,8 +450,14 @@
     hostMemberDecks.delete(clientId);
     const conn = guestConns.get(clientId);
     if (conn) {
-      try { conn.close(); } catch (e) {}
       guestConns.delete(clientId);
+      if (deferConnCloseMs > 0) {
+        setTimeout(() => {
+          try { conn.close(); } catch (e) {}
+        }, deferConnCloseMs);
+      } else {
+        try { conn.close(); } catch (e) {}
+      }
     }
     const wasDueling = roomState.status === 'dueling';
     if (roomState.duelistAId === clientId) roomState.duelistAId = null;
@@ -490,7 +497,8 @@
   function kickMember(targetClientId) {
     if (activeRole !== 'host' || !roomState || targetClientId === localClientId) return;
     sendEnvelopeFromHost(targetClientId, 'KICKED', {});
-    removeGuestMember(targetClientId);
+    // 延後 150ms 關閉 WebRTC DataChannel，確保 KICKED 通知先完整送達對方
+    removeGuestMember(targetClientId, 150);
   }
 
   // ================= 房客／觀戰端接收邏輯 =================
@@ -509,6 +517,9 @@
       }
       isConnecting = false;
       roomState = payload;
+      if (roomState && roomState.status === 'lobby') {
+        guestLeftCurrentDuel = false;
+      }
       netStatusText = (hostConn && hostConn.open)
         ? t('P2P WebRTC 點對點已直連', 'P2P WebRTC 点对点已直连')
         : t('已連線至房間', '已连接至房间');
@@ -540,6 +551,7 @@
     }
 
     if (type === 'DUEL_RETURN_LOBBY') {
+      guestLeftCurrentDuel = false;
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
         window.ygoDuel.close();
       }
@@ -550,6 +562,10 @@
     }
 
     if (type === 'DUEL_HOST_PACKET') {
+      // 房客／觀戰者已主動返回大廳時，忽略本局後續推播，避免被強行拉回決鬥畫面
+      if (guestLeftCurrentDuel) {
+        return;
+      }
       if (isOverlayOpen) {
         isOverlayOpen = false;
         renderRoomOverlay();
@@ -569,6 +585,7 @@
         sendEnvelopeToHost('DUEL_CLIENT_PACKET', duelPayload);
       },
       onReturnToRoom: () => {
+        guestLeftCurrentDuel = true;
         if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
           window.ygoDuel.close();
         }
@@ -622,6 +639,7 @@
     roomState = null;
     isConnecting = false;
     unloadNotified = false;
+    guestLeftCurrentDuel = false;
     netStatusText = '';
     renderFloatingRoomPill();
   }
@@ -801,6 +819,9 @@
           conn.on('close', () => {
             if (activeRole === 'guest' && roomState) {
               toast(t('與房主的連線已中斷', '与房主的连接已中断'));
+              if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
+                window.ygoDuel.close();
+              }
               teardownRoomConnection();
               isOverlayOpen = true;
               renderRoomOverlay();
@@ -871,7 +892,7 @@
   }
 
   function startRoomMatchFromHost() {
-    if (activeRole !== 'host' || !roomState) return;
+    if (activeRole !== 'host' || !roomState || roomState.status !== 'lobby') return;
     if (window.location.protocol === 'file:') {
       toast(t('file:// 本機檔案無法載入對戰核心，請透過「啟動對戰伺服器.bat」或 HTTPS 網頁開啟！', 'file:// 本地文件无法加载对战核心，请通过「启动对战服务器.bat」或 HTTPS 网页开启！'));
       return;
@@ -1257,10 +1278,17 @@
           </button>
         `;
       } else if (roomState.status === 'dueling') {
-        footerHtml = `
-          <span class="droom-foot-hint">${t('房間目前正在進行對戰，點擊右側按鈕可同步進入即時觀戰！', '房间当前正在进行对战，点击右侧按钮可同步进入即时观战！')}</span>
-          <button type="button" class="droom-btn droom-btn-primary" id="droomWatchNowBtn">${t('進入即時觀戰', '进入即时观战')}</button>
-        `;
+        const amActiveDuelist = localClientId === roomState.duelistAId || localClientId === roomState.duelistBId;
+        if (amActiveDuelist) {
+          footerHtml = `
+            <span class="droom-foot-hint">${t('您已返回大廳，請等待房主結束結算畫面並回到房間準備下一局...', '您已返回大厅，请等待房主结束结算画面并回到房间准备下一局...')}</span>
+          `;
+        } else {
+          footerHtml = `
+            <span class="droom-foot-hint">${t('房間目前正在進行對戰，點擊右側按鈕可同步進入即時觀戰！', '房间当前正在进行对战，点击右侧按钮可同步进入即时观战！')}</span>
+            <button type="button" class="droom-btn droom-btn-primary" id="droomWatchNowBtn">${t('進入即時觀戰', '进入即时观战')}</button>
+          `;
+        }
       } else {
         const mySeatTxt = roomState.duelistAId === localClientId
           ? t('你目前為「對戰選手 1」，等待房主開始對戰...', '你当前为「对战选手 1」，等待房主开始对战...')
@@ -1343,7 +1371,7 @@
       };
       nameInp.addEventListener('change', commitName);
       nameInp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           nameInp.blur();
         }
@@ -1392,7 +1420,7 @@
         joinCodeInputVal = joinInp.value.toUpperCase();
       });
       joinInp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           joinRoomByCode(joinInp.value);
         }
@@ -1515,7 +1543,7 @@
     if (chatBtn) chatBtn.addEventListener('click', sendChat);
     if (chatInp) {
       chatInp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           sendChat();
         }
@@ -1530,6 +1558,7 @@
     const watchNowBtn = document.getElementById('droomWatchNowBtn');
     if (watchNowBtn) {
       watchNowBtn.addEventListener('click', () => {
+        guestLeftCurrentDuel = false;
         sendEnvelopeToHost('REQUEST_SPECTATE_SYNC', {});
       });
     }

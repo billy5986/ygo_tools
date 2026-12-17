@@ -2014,14 +2014,25 @@ end
         const candInstId = locToInstId.get(makeLocKey(tg.ocgController, tg.ocgLocation, tg.ocgSequence, -1)) || null;
         const candInst = candInstId ? cards[candInstId] : null;
         const sameCard = Boolean(candInst && (!tg.code || Number(candInst.cardId) === Number(tg.code)));
-        const liveInstId = sameCard ? candInstId : null;
-        const liveInst = sameCard ? candInst : null;
+        if (!tg.lost) {
+          if (!sameCard) {
+            tg.lost = true;
+            tg.lostReason = 'left';
+          } else if (tg.targetedWhileFaceUp && candInst && !candInst.isFaceUp) {
+            tg.lost = true;
+            tg.lostReason = 'facedown';
+          }
+        }
+        const liveInstId = (!tg.lost && sameCard) ? candInstId : null;
+        const liveInst = (!tg.lost && sameCard) ? candInst : null;
         if (liveInstId) activeTargetSet.add(liveInstId);
         return {
           ...tg,
           instId: liveInstId,
+          lost: Boolean(tg.lost),
+          lostReason: tg.lostReason || '',
           code: (liveInst && liveInst.cardId) ? liveInst.cardId : tg.code,
-          isFaceUp: liveInst ? Boolean(liveInst.isFaceUp) : Boolean(tg.isFaceUp),
+          isFaceUp: liveInst ? Boolean(liveInst.isFaceUp) : (tg.lostReason === 'facedown' ? false : Boolean(tg.isFaceUp)),
           isPublic: liveInst ? Boolean(liveInst.isPublic) : Boolean(tg.isPublic),
           uiSide: toUiSide(tg.ocgController),
           zTag: formatZoneShort(tg.ocgController, tg.ocgLocation, tg.ocgSequence, Boolean(duelState.isSpectator))
@@ -2153,6 +2164,89 @@ end
       EP: t('結束階段 (End Phase)', '结束阶段 (End Phase)')
     };
     return `${getPlayerName(duelState.turnPlayer)} — ${phNames[duelState.phase] || duelState.phase}`;
+  }
+
+  function invalidateChainTargetsAt(ocgCtrl, ocgLoc, ocgSeq, reason = 'left', opts = {}) {
+    if (!duelState || !duelState.chainTargetsByLinkNo) return;
+    const cNum = Number(ocgCtrl);
+    const lNum = Number(ocgLoc);
+    const sNum = Number(ocgSeq);
+    const onlyIfWasFaceUp = Boolean(opts && opts.onlyIfWasFaceUp);
+    const shiftSamePile = Boolean(opts && opts.shiftSamePile);
+    let anyChanged = false;
+    for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+      if (!Array.isArray(list)) continue;
+      for (const tg of list) {
+        if (!tg || tg.lost) continue;
+        if (Number(tg.ocgController) === cNum && Number(tg.ocgLocation) === lNum) {
+          if (Number(tg.ocgSequence) === sNum) {
+            if (onlyIfWasFaceUp && !tg.targetedWhileFaceUp) continue;
+            tg.lost = true;
+            tg.lostReason = reason;
+            tg.instId = null;
+            if (reason === 'facedown') tg.isFaceUp = false;
+            anyChanged = true;
+          } else if (shiftSamePile && Number(tg.ocgSequence) > sNum) {
+            tg.ocgSequence = Number(tg.ocgSequence) - 1;
+          }
+        }
+      }
+    }
+    if (anyChanged && Array.isArray(duelState.activeTargetKeys)) {
+      const stillActive = new Set();
+      for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+        if (!Array.isArray(list)) continue;
+        for (const tg of list) {
+          if (tg && !tg.lost && tg.instId) stillActive.add(tg.instId);
+        }
+      }
+      duelState.activeTargetKeys = Array.from(stillActive);
+    }
+  }
+
+  function relocateChainTargets(fromCtrl, fromLoc, fromSeq, toCtrl, toLoc, toSeq) {
+    if (!duelState || !duelState.chainTargetsByLinkNo) return;
+    const fc = Number(fromCtrl), fl = Number(fromLoc), fs = Number(fromSeq);
+    const tc = Number(toCtrl), tl = Number(toLoc), ts = Number(toSeq);
+    for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+      if (!Array.isArray(list)) continue;
+      for (const tg of list) {
+        if (!tg || tg.lost) continue;
+        if (Number(tg.ocgController) === fc && Number(tg.ocgLocation) === fl && Number(tg.ocgSequence) === fs) {
+          tg.ocgController = tc;
+          tg.ocgLocation = tl;
+          tg.ocgSequence = ts;
+          tg.uiSide = toUiSide(tc);
+          tg.zTag = formatZoneShort(tc, tl, ts, Boolean(duelState.isRoomMode));
+        }
+      }
+    }
+  }
+
+  function swapChainTargets(card1, card2) {
+    if (!duelState || !duelState.chainTargetsByLinkNo || !card1 || !card2) return;
+    const c1 = Number(card1.controller), l1 = Number(card1.location), s1 = Number(card1.sequence);
+    const c2 = Number(card2.controller), l2 = Number(card2.location), s2 = Number(card2.sequence);
+    for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+      if (!Array.isArray(list)) continue;
+      for (const tg of list) {
+        if (!tg || tg.lost) continue;
+        const mc = Number(tg.ocgController), ml = Number(tg.ocgLocation), ms = Number(tg.ocgSequence);
+        if (mc === c1 && ml === l1 && ms === s1) {
+          tg.ocgController = c2;
+          tg.ocgLocation = l2;
+          tg.ocgSequence = s2;
+          tg.uiSide = toUiSide(c2);
+          tg.zTag = formatZoneShort(c2, l2, s2, Boolean(duelState.isRoomMode));
+        } else if (mc === c2 && ml === l2 && ms === s2) {
+          tg.ocgController = c1;
+          tg.ocgLocation = l1;
+          tg.ocgSequence = s1;
+          tg.uiSide = toUiSide(c1);
+          tg.zTag = formatZoneShort(c1, l1, s1, Boolean(duelState.isRoomMode));
+        }
+      }
+    }
   }
 
   function handleEventMessage(m) {
@@ -2396,6 +2490,7 @@ end
         const wasFaceUp = (Number(m.prev_position || 0) & OcgPosition.FACEUP) !== 0;
         if (isNowFaceDown) {
           duelState.setTurnByLocKey.set(locKey, duelState.turnNumber);
+          invalidateChainTargetsAt(m.controller, m.location, m.sequence, 'facedown', { onlyIfWasFaceUp: true });
         } else {
           duelState.setTurnByLocKey.delete(locKey);
         }
@@ -2499,6 +2594,14 @@ end
         };
       }
 
+      case OcgMessageType.CHAIN_SOLVED: {
+        const solvedNo = Number(m.chain_size || 0);
+        if (solvedNo > 0 && duelState.chainTargetsByLinkNo && duelState.chainTargetsByLinkNo[solvedNo]) {
+          delete duelState.chainTargetsByLinkNo[solvedNo];
+        }
+        break;
+      }
+
       case OcgMessageType.CHAIN_END: {
         duelState.resolvingChainNo = 0;
         duelState.lastChainingInfo = null;
@@ -2509,7 +2612,7 @@ end
       }
 
       case OcgMessageType.BECOME_TARGET: {
-        const { OcgQueryFlags, OcgPosition } = ocgMod;
+        const { OcgQueryFlags, OcgPosition, OcgLocation } = ocgMod;
         const linkNo = Number((duelState.lastChainingInfo && duelState.lastChainingInfo.chainSize) || (duelState.chainStack.length) || 0);
         const list = [];
         for (const tc of (m.cards || [])) {
@@ -2517,12 +2620,14 @@ end
           const ocgL = Number(tc.location);
           const ocgS = Number(tc.sequence);
           const locKey = makeLocKey(ocgC, ocgL, ocgS, -1);
-          const instId = duelState.locToInstId ? duelState.locToInstId.get(locKey) : null;
-          let inst = instId ? duelState.cards[instId] : null;
-          let code = inst ? Number(inst.cardId || 0) : 0;
-          let isFaceUp = inst ? Boolean(inst.isFaceUp) : true;
-          let isPublic = inst ? Boolean(inst.isPublic) : false;
-          if (!code && ocgCore && activeDuelHandle) {
+          const cachedInstId = duelState.locToInstId ? duelState.locToInstId.get(locKey) : null;
+          const cachedInst = cachedInstId ? duelState.cards[cachedInstId] : null;
+          let code = 0;
+          let isFaceUp = true;
+          let isPublic = false;
+          let queriedLive = false;
+          // 優先向 ocgcore 查詢當下即時盤面狀態，避免發動代價導致墓地／場上序號位移時讀到上一幀舊卡！
+          if (ocgCore && activeDuelHandle) {
             try {
               const q = ocgCore.duelQuery(activeDuelHandle, {
                 flags: OcgQueryFlags.CODE | OcgQueryFlags.POSITION | OcgQueryFlags.IS_PUBLIC,
@@ -2530,13 +2635,20 @@ end
                 location: ocgL,
                 sequence: ocgS
               });
-              if (q) {
+              if (q && Number(q.code || 0) > 0) {
                 code = Number(q.code || 0);
-                isFaceUp = ((Number(q.position || 0) & OcgPosition.FACEUP) !== 0) || ocgL === ocgMod.OcgLocation.GRAVE;
+                isFaceUp = ((Number(q.position || 0) & OcgPosition.FACEUP) !== 0) || ocgL === OcgLocation.GRAVE;
                 isPublic = Boolean(q.isPublic);
+                queriedLive = true;
               }
             } catch (e) {}
           }
+          if (!queriedLive && cachedInst) {
+            code = Number(cachedInst.cardId || 0);
+            isFaceUp = Boolean(cachedInst.isFaceUp);
+            isPublic = Boolean(cachedInst.isPublic);
+          }
+          const instId = (cachedInst && (!code || Number(cachedInst.cardId) === code)) ? cachedInstId : null;
           const uiSide = toUiSide(ocgC);
           const zTag = formatZoneShort(ocgC, ocgL, ocgS, Boolean(duelState.isRoomMode));
           const entry = {
@@ -2547,7 +2659,10 @@ end
             uiSide,
             code,
             isFaceUp,
+            targetedWhileFaceUp: Boolean(isFaceUp),
             isPublic,
+            lost: false,
+            lostReason: '',
             zTag
           };
           list.push(entry);
@@ -2562,6 +2677,13 @@ end
           if (!duelState.chainTargetsByLinkNo) duelState.chainTargetsByLinkNo = {};
           const prev = duelState.chainTargetsByLinkNo[linkNo] || [];
           duelState.chainTargetsByLinkNo[linkNo] = [...prev, ...list];
+        }
+        break;
+      }
+
+      case OcgMessageType.CANCEL_TARGET: {
+        if (m.target) {
+          invalidateChainTargetsAt(m.target.controller, m.target.location, m.target.sequence, 'canceled');
         }
         break;
       }
@@ -2775,9 +2897,101 @@ end
         break;
       }
 
+      case OcgMessageType.SHUFFLE_SET_CARD: {
+        const pairs = Array.isArray(m.cards) ? m.cards : [];
+        if (pairs.length > 0) {
+          const prevTurns = new Map();
+          const remapByKey = new Map();
+          for (const pair of pairs) {
+            if (!pair || !pair.from || !pair.to) continue;
+            const fk = makeLocKey(pair.from.controller, pair.from.location, pair.from.sequence, -1);
+            const tk = makeLocKey(pair.to.controller, pair.to.location, pair.to.sequence, -1);
+            if (duelState.setTurnByLocKey.has(fk)) {
+              prevTurns.set(tk, duelState.setTurnByLocKey.get(fk));
+            }
+            remapByKey.set(fk, pair.to);
+          }
+          for (const pair of pairs) {
+            if (!pair || !pair.from) continue;
+            duelState.setTurnByLocKey.delete(makeLocKey(pair.from.controller, pair.from.location, pair.from.sequence, -1));
+          }
+          for (const [tk, turnVal] of prevTurns.entries()) {
+            duelState.setTurnByLocKey.set(tk, turnVal);
+          }
+          if (duelState.chainTargetsByLinkNo) {
+            for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+              if (!Array.isArray(list)) continue;
+              for (const tg of list) {
+                if (!tg || tg.lost) continue;
+                const key = makeLocKey(tg.ocgController, tg.ocgLocation, tg.ocgSequence, -1);
+                const dest = remapByKey.get(key);
+                if (dest) {
+                  tg.ocgController = Number(dest.controller);
+                  tg.ocgLocation = Number(dest.location);
+                  tg.ocgSequence = Number(dest.sequence);
+                  tg.uiSide = toUiSide(dest.controller);
+                  tg.zTag = formatZoneShort(dest.controller, dest.location, dest.sequence, Boolean(duelState.isRoomMode));
+                }
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case OcgMessageType.SWAP: {
+        if (m.card1 && m.card2) {
+          const k1 = makeLocKey(m.card1.controller, m.card1.location, m.card1.sequence, -1);
+          const k2 = makeLocKey(m.card2.controller, m.card2.location, m.card2.sequence, -1);
+          const t1 = duelState.setTurnByLocKey.get(k1);
+          const t2 = duelState.setTurnByLocKey.get(k2);
+          if (t2 !== undefined) duelState.setTurnByLocKey.set(k1, t2);
+          else duelState.setTurnByLocKey.delete(k1);
+          if (t1 !== undefined) duelState.setTurnByLocKey.set(k2, t1);
+          else duelState.setTurnByLocKey.delete(k2);
+          swapChainTargets(m.card1, m.card2);
+        }
+        break;
+      }
+
       case OcgMessageType.MOVE: {
+        const sameFieldType =
+          Number(m.from.location) === Number(m.to.location) &&
+          (Number(m.from.location) === OcgLocation.MZONE || Number(m.from.location) === OcgLocation.SZONE);
+        const movedSpot =
+          Number(m.from.controller) !== Number(m.to.controller) ||
+          Number(m.from.location) !== Number(m.to.location) ||
+          Number(m.from.sequence) !== Number(m.to.sequence);
+        if (movedSpot) {
+          if (sameFieldType) {
+            // 場內同區域換格或變更控制權（如心變、三戰之才、場內移格）：未離場，保留並更新指定對象座標！
+            relocateChainTargets(m.from.controller, m.from.location, m.from.sequence, m.to.controller, m.to.location, m.to.sequence);
+            if ((Number(m.to.position || 0) & ocgMod.OcgPosition.FACEDOWN) !== 0) {
+              invalidateChainTargetsAt(m.to.controller, m.to.location, m.to.sequence, 'facedown', { onlyIfWasFaceUp: true });
+            }
+          } else {
+            const shiftSamePile =
+              Number(m.from.location) !== Number(m.to.location) &&
+              (Number(m.from.location) === OcgLocation.GRAVE || Number(m.from.location) === OcgLocation.REMOVED);
+            invalidateChainTargetsAt(m.from.controller, m.from.location, m.from.sequence, 'left', { shiftSamePile });
+          }
+        }
+        const prevSetTurn = (m.from.location === OcgLocation.SZONE || m.from.location === OcgLocation.MZONE)
+          ? duelState.setTurnByLocKey.get(makeLocKey(m.from.controller, m.from.location, m.from.sequence, -1))
+          : undefined;
         if (m.from.location === OcgLocation.SZONE || m.from.location === OcgLocation.MZONE) {
           duelState.setTurnByLocKey.delete(makeLocKey(m.from.controller, m.from.location, m.from.sequence, -1));
+        }
+        if (
+          (m.to.location === OcgLocation.SZONE || m.to.location === OcgLocation.MZONE) &&
+          (Number(m.to.position || 0) & ocgMod.OcgPosition.FACEDOWN) !== 0
+        ) {
+          const destKey = makeLocKey(m.to.controller, m.to.location, m.to.sequence, -1);
+          if (m.from.location !== m.to.location) {
+            duelState.setTurnByLocKey.set(destKey, duelState.turnNumber);
+          } else if (prevSetTurn !== undefined) {
+            duelState.setTurnByLocKey.set(destKey, prevSetTurn);
+          }
         }
         if (m.from.location !== m.to.location) {
           const toLoc = m.to.location;
@@ -3193,7 +3407,7 @@ end
         controller: flipSide(l.controller),
         targets: Array.isArray(l.targets) ? l.targets.map(tg => {
           const vSide = flipSide(tg.uiSide);
-          const canSeeTarget = (!isSpectatorViewer && vSide === 0) || tg.isFaceUp || tg.isPublic;
+          const canSeeTarget = (!isSpectatorViewer && vSide === 0) || tg.isFaceUp || tg.isPublic || tg.targetedWhileFaceUp;
           return {
             ...tg,
             uiSide: vSide,
@@ -3536,6 +3750,8 @@ end
     const lTeam = Number(loserTeam);
     if (lTeam !== 0 && lTeam !== 1) return;
     const wTeam = 1 - lTeam;
+    // 立刻遞增 duelSessionId，確保載入中／預載腳本中的非同步 runRoomHostGame 立即中止，絕不覆蓋勝負畫面！
+    duelSessionId += 1;
     if (matchCtx && matchCtx.isRoom) {
       matchCtx.sidePhaseActive = false;
     }
@@ -3573,12 +3789,17 @@ end
       rp.reject(new DuelAbortedError());
     }
     destroyActiveWasmDuel();
+    // 即使是在載入中或擲硬幣階段斷線，也要開啟廣播旗標讓其餘選手與觀戰者立即收到勝負結算！
+    roomHostCtx.lastLoadingPayload = null;
+    roomHostCtx.lastCoinWaitPayload = null;
+    roomHostCtx.readyForBoardSync = true;
     broadcastRoomSnapshots();
     renderAll();
   }
 
   function surrenderLocalAiGame() {
     if (!duelState || duelState.isRoomMode || duelState.winner !== null) return;
+    duelSessionId += 1;
     duelState.winner = 1;
     duelState.winReason = `${getPlayerName(1)} ${t('獲勝', '获胜')}！（${getPlayerName(0)}：${t('宣言投降', '宣言投降')}）`;
     pushLog(`=== ${duelState.winReason} ===`, 'system');
@@ -3645,8 +3866,13 @@ end
     if (remoteGuestBridge) {
       const bridge = remoteGuestBridge;
       const bo3Unfinished = Boolean(duelState && duelState.matchInfo && duelState.matchInfo.format === 'BO3' && !duelState.matchInfo.isMatchOver);
+      const isSpecLeaving = Boolean(duelState && duelState.isRoomMode && duelState.isSpectator);
       const shouldNotifyLeave = Boolean(duelState && duelState.isRoomMode && !duelState.isSpectator && (duelState.winner === null || bo3Unfinished));
-      if (shouldNotifyLeave && typeof bridge.sendToHost === 'function') {
+      if (isSpecLeaving && typeof bridge.sendToHost === 'function') {
+        try {
+          bridge.sendToHost({ type: 'SPECTATOR_LEAVE' });
+        } catch (e) {}
+      } else if (shouldNotifyLeave && typeof bridge.sendToHost === 'function') {
         try {
           bridge.sendToHost({ type: 'SURRENDER', reason: 'left' });
         } catch (e) {}
@@ -3688,6 +3914,16 @@ end
     if (payload.type === 'SIDE_DECK_DONE') {
       if (matchCtx && matchCtx.isRoom && matchCtx.sidePhaseActive && payload.deck) {
         handleRoomSideDeckSubmission(fromClientId, payload.deck);
+      }
+      return;
+    }
+
+    if (payload.type === 'SPECTATOR_LEAVE') {
+      if (Array.isArray(roomHostCtx.spectators)) {
+        roomHostCtx.spectators = roomHostCtx.spectators.filter(s => s.clientId !== fromClientId);
+      }
+      if (matchCtx && Array.isArray(matchCtx.spectators)) {
+        matchCtx.spectators = matchCtx.spectators.filter(s => s.clientId !== fromClientId);
       }
       return;
     }
@@ -4316,6 +4552,10 @@ end
       OcgPosition, OcgPhase, OcgHintTiming, OcgLocation, OcgType
     } = ocgMod;
 
+    if (msg.type !== OcgMessageType.SELECT_UNSELECT_CARD && duelState) {
+      duelState._aiUnselSkipCount = 0;
+    }
+
     switch (msg.type) {
       case OcgMessageType.ROCK_PAPER_SCISSORS: {
         return { type: OcgResponseType.ROCK_PAPER_SCISSORS, value: 1 + Math.floor(Math.random() * 3) };
@@ -4677,19 +4917,37 @@ end
       case OcgMessageType.SELECT_UNSELECT_CARD: {
         const hint = Number(duelState.lastSelectHintByPlayer[msg.player] || 0n);
         const preferOpponent = [502, 503, 505, 575].includes(hint);
+        const selCards = msg.select_cards || [];
+        const unselCards = msg.unselect_cards || [];
         if (msg.can_finish) {
           if (!preferOpponent) {
+            duelState._aiUnselSkipCount = 0;
             return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: null };
           }
-          const oppIdx = (msg.select_cards || []).findIndex(c => c.controller === duelState.humanP);
-          if (oppIdx >= 0 && (msg.unselect_cards || []).length < msg.max) {
+          const oppIdx = selCards.findIndex(c => c.controller === duelState.humanP);
+          if (oppIdx >= 0 && unselCards.length < msg.max) {
             return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: oppIdx };
           }
+          duelState._aiUnselSkipCount = 0;
           return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: null };
         }
-        let bestIdx = 0;
-        if (preferOpponent) {
-          const oppIdx = (msg.select_cards || []).findIndex(c => c.controller === duelState.humanP);
+        // 若無可繼續選擇的卡片（前一步誤入死路），優先取消或退選並遞增跳過計數，防止無限來回選／退選死迴圈
+        if (selCards.length === 0) {
+          if (msg.can_cancel) {
+            duelState._aiUnselSkipCount = 0;
+            return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: null };
+          }
+          duelState._aiUnselSkipCount = Number(duelState._aiUnselSkipCount || 0) + 1;
+          return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: 0 };
+        }
+        const skipCnt = Number(duelState._aiUnselSkipCount || 0);
+        if (unselCards.length === 0 && skipCnt >= selCards.length && msg.can_cancel) {
+          duelState._aiUnselSkipCount = 0;
+          return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: null };
+        }
+        let bestIdx = unselCards.length === 0 ? (skipCnt % selCards.length) : 0;
+        if (preferOpponent && skipCnt === 0) {
+          const oppIdx = selCards.findIndex(c => c.controller === duelState.humanP);
           if (oppIdx >= 0) bestIdx = oppIdx;
         }
         return { type: OcgResponseType.SELECT_UNSELECT_CARD, index: bestIdx };
@@ -4895,7 +5153,7 @@ end
       if (top && top.ocgTriggerController === oppTeam) return true;
       if (duelState.lastChainingInfo && Number(duelState.lastChainingInfo.ocgController) === oppTeam) return true;
       if (duelState.chainStack.some(l => l.ocgTriggerController === oppTeam)) return true;
-      if (hasTriggerEntry) return true;
+      if (hasTriggerEntry || msg.spe_count > 0) return true;
       if (hasSetSpellTrap) return true;
       return false;
     }
@@ -6326,7 +6584,7 @@ end
       lastCoinWaitPayload: null
     };
 
-    duelState = createInitialDuelState(hostSelfInfo.deckName, 0);
+    duelState = createInitialDuelState(hostSelfInfo.deckName, hostIsB ? 1 : 0);
     duelState.isRoomMode = true;
     duelState.isSpectator = hostPreSpectator;
     duelState.roomCode = roomCode;
@@ -7737,7 +7995,8 @@ end
 
     const renderHintRow = (item) => {
       const code = Number(item.code || 0);
-      const artId = code > 0 ? resolveDuelArtId(code, item.side ?? 0) : 0;
+      const artSide = (item.side === 0 || item.side === 1) ? item.side : 0;
+      const artId = code > 0 ? resolveDuelArtId(code, artSide) : 0;
       const whoCls = item.side === 0 ? 'who-self' : (item.side === 1 ? 'who-opp' : 'who-both');
       const whoLbl = item.side === 0
         ? getPlayerName(0)
@@ -7745,7 +8004,7 @@ end
       return `
         <div class="mdd-hint-row" ${code > 0 ? `data-dhint-code="${code}"` : ''}>
           ${code > 0
-            ? `<img class="mdd-hint-thumb" src="${getCardPrimaryImg(code, 'thumb', item.side ?? 0)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${artId})">`
+            ? `<img class="mdd-hint-thumb" src="${getCardPrimaryImg(code, 'thumb', artSide)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${artId})">`
             : '<div class="mdd-hint-icon">🔒</div>'}
           <div class="mdd-hint-body">
             <div class="mdd-hint-top">
@@ -9011,8 +9270,8 @@ end
         if (placeByUi.has('1:field:0')) {
           rows.push(`<div class="mdd-slot-pick-row">${makeSlotBtn(1, 'field', 0, t('對手場地區域', '对手场地区域'))}</div>`);
         }
-        rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'stz', i, `對手 S${i + 1}`)).join('')}</div>`);
-        rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'mmz', i, `對手 M${i + 1}`)).join('')}</div>`);
+        rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'stz', i, `${t('對手', '对手')} S${i + 1}`)).join('')}</div>`);
+        rows.push(`<div class="mdd-slot-pick-row">${[4, 3, 2, 1, 0].map(i => makeSlotBtn(1, 'mmz', i, `${t('對手', '对手')} M${i + 1}`)).join('')}</div>`);
       }
       if (hasSelfM || hasOppEmz || (!hasSelfSt && !hasOpp)) {
         rows.push(`
@@ -9855,10 +10114,16 @@ end
       }
 
       const inspectStackCode = Number(pr._inspectStackCode || 0);
+      const formatLostTag = (tg) => {
+        if (!tg || !tg.lost) return '';
+        if (tg.lostReason === 'facedown') return t('已裡側覆蓋・對象失效', '已里侧盖放・对象失效');
+        return t('已離場・對象失效', '已离场・对象失效');
+      };
       const renderTargetInlineTxt = (tg) => {
-        const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic;
+        const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic || tg.targetedWhileFaceUp;
         const nm = (canSee && tg.code > 0) ? `「${getCardNameByCode(tg.code)}」` : t('裡側卡片', '里侧卡片');
-        return `【${tg.zTag}】${nm}`;
+        const lostTxt = tg.lost ? `（${formatLostTag(tg)}）` : '';
+        return `【${tg.zTag}】${nm}${lostTxt}`;
       };
       const topTargets = (top && Array.isArray(top.targets) && top.targets.length > 0) ? top.targets : [];
       const targetBannerHtml = topTargets.length > 0
@@ -9866,20 +10131,21 @@ end
             <div class="mdd-chain-targets-head">🎯 ${top.controller === 1 ? t('對手指定了以下對象卡片', '对手指定了以下对象卡片') : t('已指定以下對象卡片', '已指定以下对象卡片')}</div>
             <div class="mdd-chain-targets-row">
               ${topTargets.map(tg => {
-                const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic;
+                const canSee = (!duelState.isSpectator && tg.uiSide === 0) || tg.isFaceUp || tg.isPublic || tg.targetedWhileFaceUp;
                 const tCode = canSee ? Number(tg.code || 0) : 0;
                 const tName = tCode > 0 ? getCardNameByCode(tCode) : t('裡側卡片', '里侧卡片');
                 const tArtId = tCode > 0 ? resolveDuelArtId(tCode, tg.uiSide) : 0;
                 const isSelfTgt = tg.uiSide === 0;
+                const lostTag = formatLostTag(tg);
                 return `
-                  <div class="mdd-target-chip ${isSelfTgt ? 'is-self-target' : 'is-opp-target'} ${inspectStackCode === tCode && tCode > 0 ? 'is-inspecting' : ''}" ${tCode > 0 ? `data-dchain-stack-code="${tCode}"` : ''}>
+                  <div class="mdd-target-chip ${isSelfTgt ? 'is-self-target' : 'is-opp-target'} ${tg.lost ? 'is-target-lost' : ''} ${inspectStackCode === tCode && tCode > 0 ? 'is-inspecting' : ''}" ${tCode > 0 ? `data-dchain-stack-code="${tCode}"` : ''}>
                     <div class="mdd-target-chip-thumb">
                       ${tCode > 0
                         ? `<img class="mdd-card-img" src="${getCardPrimaryImg(tCode, 'thumb', tg.uiSide)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${tArtId})">`
                         : '<div class="mdd-card-back"></div>'}
                     </div>
                     <div class="mdd-target-chip-info">
-                      <span class="mdd-target-chip-zone">${esc(tg.zTag)}${!tg.isFaceUp && tCode > 0 ? ` (${t('裡側', '里侧')})` : ''}</span>
+                      <span class="mdd-target-chip-zone">${esc(tg.zTag)}${!tg.isFaceUp && tCode > 0 && !tg.lost ? ` (${t('裡側', '里侧')})` : ''}${lostTag ? ` · ${esc(lostTag)}` : ''}</span>
                       <strong>${esc(tName)}</strong>
                     </div>
                   </div>

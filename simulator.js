@@ -561,6 +561,11 @@
     }
 
     // 牌堆類區域：hand / gy / banished / deck / extra
+    if (finalDest === 'extra' && !flags.isExtra && !flags.isPendulum) {
+      toast(t('主牌組非靈擺卡片無法放入額外牌組', '主卡组非灵摆卡片无法放入额外卡组'));
+      return false;
+    }
+
     detachFromCurrentZone(stateObj, instId);
     releaseOverlaysToGyIfLeavingField(stateObj, inst, finalDest);
     inst.zone = finalDest;
@@ -590,10 +595,6 @@
     }
 
     if (finalDest === 'extra') {
-      if (!flags.isExtra && !flags.isPendulum) {
-        toast(t('主牌組非靈擺卡片無法放入額外牌組', '主卡组非灵摆卡片无法放入额外卡组'));
-        return false;
-      }
       if (!flags.isExtra && flags.isPendulum && opts.extraFaceUp === undefined) {
         inst.extraFaceUp = true;
       }
@@ -4557,6 +4558,34 @@
   }
 
   // ================= 子彈窗系統 (牌組/額外/墓地/除外、自訂起手、翻牌頂、超量素材、Token) =================
+  function bindImeSafeSearchInput(inputEl, onCommit) {
+    if (!inputEl) return;
+    let composing = false;
+    inputEl.addEventListener('compositionstart', () => {
+      composing = true;
+    });
+    inputEl.addEventListener('compositionend', (e) => {
+      composing = false;
+      onCommit(e.target.value, e.target.selectionStart, e.target.selectionEnd);
+    });
+    inputEl.addEventListener('input', (e) => {
+      if (composing || e.isComposing) return;
+      onCommit(e.target.value, e.target.selectionStart, e.target.selectionEnd);
+    });
+  }
+
+  function restoreSearchInputFocus(inputId, selStart, selEnd) {
+    const nextInput = document.getElementById(inputId);
+    if (!nextInput) return;
+    nextInput.focus();
+    const len = nextInput.value.length;
+    const s = (typeof selStart === 'number') ? Math.min(selStart, len) : len;
+    const e = (typeof selEnd === 'number') ? Math.min(selEnd, len) : s;
+    try {
+      nextInput.setSelectionRange(s, e);
+    } catch (_) {}
+  }
+
   function openModal(modalObj) {
     activeModal = modalObj;
     const backdrop = document.getElementById('simModalBackdrop');
@@ -4857,14 +4886,10 @@
     }
 
     const searchInput = document.getElementById('simZoneSearchInput');
-    searchInput.addEventListener('input', (e) => {
-      zoneSearchQuery = e.target.value;
+    bindImeSafeSearchInput(searchInput, (val, selStart, selEnd) => {
+      zoneSearchQuery = val;
       renderZoneModal(box, zone);
-      const nextInput = document.getElementById('simZoneSearchInput');
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(nextInput.value.length, nextInput.value.length);
-      }
+      restoreSearchInputFocus('simZoneSearchInput', selStart, selEnd);
     });
 
     box.querySelectorAll('[data-zf]').forEach(b => {
@@ -5099,14 +5124,10 @@
     });
 
     const inp = document.getElementById('simCHSearch');
-    inp.addEventListener('input', (e) => {
-      zoneSearchQuery = e.target.value;
+    bindImeSafeSearchInput(inp, (val, selStart, selEnd) => {
+      zoneSearchQuery = val;
       renderCustomHandModal(box);
-      const nextInp = document.getElementById('simCHSearch');
-      if (nextInp) {
-        nextInp.focus();
-        nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
-      }
+      restoreSearchInputFocus('simCHSearch', selStart, selEnd);
     });
 
     box.querySelectorAll('[data-ch-key]').forEach(tile => {
@@ -6628,17 +6649,11 @@
     }
 
     const sInp = document.getElementById('simMatSearchInput');
-    if (sInp) {
-      sInp.addEventListener('input', (e) => {
-        st.searchQuery = e.target.value;
-        renderSummonMaterialModal(box);
-        const nextInp = document.getElementById('simMatSearchInput');
-        if (nextInp) {
-          nextInp.focus();
-          nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
-        }
-      });
-    }
+    bindImeSafeSearchInput(sInp, (val, selStart, selEnd) => {
+      st.searchQuery = val;
+      renderSummonMaterialModal(box);
+      restoreSearchInputFocus('simMatSearchInput', selStart, selEnd);
+    });
 
     box.querySelectorAll('[data-mat-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -7463,17 +7478,11 @@
     });
 
     const gSearch = document.getElementById('simGuideSearchInput');
-    if (gSearch) {
-      gSearch.addEventListener('input', (e) => {
-        st.searchQuery = e.target.value;
-        renderEffectGuideModal(box);
-        const nextInp = document.getElementById('simGuideSearchInput');
-        if (nextInp) {
-          nextInp.focus();
-          nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length);
-        }
-      });
-    }
+    bindImeSafeSearchInput(gSearch, (val, selStart, selEnd) => {
+      st.searchQuery = val;
+      renderEffectGuideModal(box);
+      restoreSearchInputFocus('simGuideSearchInput', selStart, selEnd);
+    });
 
     const toggleAllBtn = document.getElementById('simGuideToggleAllBtn');
     if (toggleAllBtn) {

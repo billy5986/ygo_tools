@@ -2625,15 +2625,15 @@
     if (f.atkUnknown) {
       if (!(type & TYPE_MONSTER) || card.data.atk >= 0) return false;
     } else {
-      if (f.atkMin !== '' && (!(type & TYPE_MONSTER) || card.data.atk < Number(f.atkMin))) return false;
-      if (f.atkMax !== '' && (!(type & TYPE_MONSTER) || card.data.atk > Number(f.atkMax))) return false;
+      if (f.atkMin !== '' && (!(type & TYPE_MONSTER) || card.data.atk < 0 || card.data.atk < Number(f.atkMin))) return false;
+      if (f.atkMax !== '' && (!(type & TYPE_MONSTER) || card.data.atk < 0 || card.data.atk > Number(f.atkMax))) return false;
     }
 
     if (f.defUnknown) {
       if (!(type & TYPE_MONSTER) || (type & TYPE_LINK) || card.data.def >= 0) return false;
     } else {
-      if (f.defMin !== '' && (!(type & TYPE_MONSTER) || (type & TYPE_LINK) || card.data.def < Number(f.defMin))) return false;
-      if (f.defMax !== '' && (!(type & TYPE_MONSTER) || (type & TYPE_LINK) || card.data.def > Number(f.defMax))) return false;
+      if (f.defMin !== '' && (!(type & TYPE_MONSTER) || (type & TYPE_LINK) || card.data.def < 0 || card.data.def < Number(f.defMin))) return false;
+      if (f.defMax !== '' && (!(type & TYPE_MONSTER) || (type & TYPE_LINK) || card.data.def < 0 || card.data.def > Number(f.defMax))) return false;
     }
 
     // 10. 連結怪獸八向箭頭標記過濾 (Link Markers 精確方位比對：所選箭頭必須與卡片標記完全一致，不多不少)
@@ -3199,7 +3199,7 @@
         ${raceName ? `<span class="badge-pill badge-race">${raceName}</span>` : ''}
         ${card.data.type & TYPE_MONSTER ? `
           <span class="badge-pill ${isXyz ? 'badge-rank' : isLink ? 'badge-link' : 'badge-level'}">
-            ${isXyz ? `★ 階級 ${card.data.level}` : isLink ? `LINK-${card.data.level}` : `★ 等級 ${card.data.level}`}
+            ${isXyz ? `★ ${lang === 'zh_tw' ? '階級' : '阶级'} ${card.data.level}` : isLink ? `LINK-${card.data.level}` : `★ ${lang === 'zh_tw' ? '等級' : '等级'} ${card.data.level}`}
           </span>
         ` : ''}
         ${isPendulum ? `<span class="badge-pill badge-scale">刻度 ${card.data.scale}</span>` : ''}
@@ -3215,11 +3215,11 @@
       ${card.data.type & TYPE_MONSTER ? `
         <div class="inspector-stats-grid">
           <div class="stat-box">
-            <div class="stat-box-title">ATK / 攻擊力</div>
+            <div class="stat-box-title">ATK / ${lang === 'zh_tw' ? '攻擊力' : '攻击力'}</div>
             <div class="stat-box-val">${formatCardAtk(card)}</div>
           </div>
           <div class="stat-box">
-            <div class="stat-box-title">${isLink ? 'LINK' : 'DEF / 守備力'}</div>
+            <div class="stat-box-title">${isLink ? 'LINK' : (lang === 'zh_tw' ? 'DEF / 守備力' : 'DEF / 守备力')}</div>
             <div class="stat-box-val">${isLink ? card.data.level : formatCardDef(card)}</div>
           </div>
           <div class="stat-box">
@@ -3615,7 +3615,7 @@
           <span class="popover-deck-item-name">${escapeHtml(d.name)}</span>
           <div class="popover-deck-item-meta">
             ${isCurrent ? `<span class="popover-active-indicator">${isTw ? '使用中' : '使用中'}</span>` : ''}
-            <span class="popover-count-badge">${count}張</span>
+            <span class="popover-count-badge">${count}${isTw ? '張' : '张'}</span>
           </div>
         </button>
       `;
@@ -4365,7 +4365,7 @@
     const importInp = document.getElementById('deckShareUrlImportInput');
     if (importInp) {
       importInp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           triggerShareParse();
         }
@@ -4489,24 +4489,41 @@
     const curMainTotal = (state.deck.main || []).reduce((s, x) => s + Number(x.count || 0), 0);
     const deckSize = curMainTotal >= 5 ? curMainTotal : 40;
 
+    const defaultCatNamePairs = [
+      ['初動 / 動點', '初动 / 动点'],
+      ['手坑 / 干擾', '手坑 / 干扰'],
+      ['廢件（不想上手）', '废件（不想上手）']
+    ];
+
     if (!oddsCalcState || oddsCalcState.deckId !== state.deck.id) {
+      const c1 = deckSize >= 24 ? 12 : Math.max(1, Math.min(12, Math.round(deckSize * 0.45)));
+      const c2 = deckSize >= 24 ? 9 : Math.max(1, Math.min(9, Math.round(deckSize * 0.30), Math.max(0, deckSize - c1)));
+      const c3 = deckSize >= 24
+        ? Math.min(2, Math.max(0, deckSize - c1 - c2))
+        : (deckSize >= 10 ? Math.min(2, Math.max(0, deckSize - c1 - c2)) : 0);
       oddsCalcState = {
         deckId: state.deck.id,
         deckSize,
         drawCount: 5,
         expandedPickerCatId: null,
         categories: [
-          { id: 'cat_1', name: isTw ? '初動 / 動點' : '初动 / 动点', count: Math.min(12, deckSize), cond: 'ge1', cardIds: [] },
-          { id: 'cat_2', name: isTw ? '手坑 / 干擾' : '手坑 / 干扰', count: Math.min(9, Math.max(0, deckSize - 12)), cond: 'ge1', cardIds: [] },
-          { id: 'cat_3', name: isTw ? '廢件（不想上手）' : '废件（不想上手）', count: Math.min(2, Math.max(0, deckSize - 21)), cond: 'eq0', cardIds: [] }
+          { id: 'cat_1', name: isTw ? defaultCatNamePairs[0][0] : defaultCatNamePairs[0][1], count: c1, cond: 'ge1', cardIds: [] },
+          { id: 'cat_2', name: isTw ? defaultCatNamePairs[1][0] : defaultCatNamePairs[1][1], count: c2, cond: 'ge1', cardIds: [] },
+          { id: 'cat_3', name: isTw ? defaultCatNamePairs[2][0] : defaultCatNamePairs[2][1], count: c3, cond: 'eq0', cardIds: [] }
         ]
       };
     } else {
       if (curMainTotal >= 5) {
         oddsCalcState.deckSize = curMainTotal;
       }
-      // 永遠同步已勾選卡片的最新張數（包含卡片被刪除或主牌少於 5 張的情況）
+      // 永遠同步已勾選卡片的最新張數（包含卡片被刪除或主牌少於 5 張的情況），並同步預設分類名稱語系
       for (const cat of oddsCalcState.categories) {
+        for (const [twName, cnName] of defaultCatNamePairs) {
+          if (cat.name === twName || cat.name === cnName) {
+            cat.name = isTw ? twName : cnName;
+            break;
+          }
+        }
         if (cat.cardIds && cat.cardIds.length > 0) {
           cat.cardIds = cat.cardIds.filter(cid => (state.deck.main || []).some(m => Number(m.id) === cid));
           cat.count = cat.cardIds.reduce((sum, cid) => {
@@ -4663,11 +4680,11 @@
       });
     });
     bodyEl.querySelectorAll('[data-odds-field]').forEach(el => {
-      const evType = el.tagName === 'SELECT' ? 'change' : 'change';
+      const field = el.dataset.oddsField;
+      const evType = field === 'name' ? 'input' : 'change';
       el.addEventListener(evType, () => {
         const cat = oddsCalcState.categories.find(c => c.id === el.dataset.oddsId);
         if (!cat) return;
-        const field = el.dataset.oddsField;
         if (field === 'name') {
           cat.name = el.value;
         } else if (field === 'count') {
@@ -5512,7 +5529,7 @@
             ${raceName ? `<span class="badge-pill badge-race">${raceName}</span>` : ''}
             ${card.data.type & TYPE_MONSTER ? `
               <span class="badge-pill ${isXyz ? 'badge-rank' : isLink ? 'badge-link' : 'badge-level'}">
-                ${isXyz ? `★ 階級 ${card.data.level}` : isLink ? `LINK-${card.data.level}` : `★ 等級 ${card.data.level}`}
+                ${isXyz ? `★ ${lang === 'zh_tw' ? '階級' : '阶级'} ${card.data.level}` : isLink ? `LINK-${card.data.level}` : `★ ${lang === 'zh_tw' ? '等級' : '等级'} ${card.data.level}`}
               </span>
             ` : ''}
             ${isPendulum ? `<span class="badge-pill badge-scale">刻度 ${card.data.scale}</span>` : ''}
@@ -5546,7 +5563,7 @@
           <div class="card-modal-deck-row">
             <div class="card-modal-deck-status">
               <span>${isExtra ? (lang === 'zh_tw' ? '額外牌組投入：' : '额外牌组投入：') : (lang === 'zh_tw' ? '主牌組投入：' : '主牌组投入：')}</span>
-              <span class="card-modal-deck-count-num" id="modalDeckCountDisplay">${currentQty} 張</span>
+              <span class="card-modal-deck-count-num" id="modalDeckCountDisplay">${currentQty} ${lang === 'zh_tw' ? '張' : '张'}</span>
             </div>
             <div class="card-modal-qty-ctrls">
               <button class="card-modal-qty-btn" id="btnModalQtyMinus" ${currentQty <= 0 ? 'disabled' : ''} title="${lang === 'zh_tw' ? '減少 1 張' : '减少 1 张'}">－</button>
@@ -5558,7 +5575,7 @@
           <div class="card-modal-deck-row" style="margin-top:0.35rem;border-color:rgba(168, 85, 247, 0.4);">
             <div class="card-modal-deck-status">
               <span style="color:#d8b4fe;">${lang === 'zh_tw' ? '副牌組 (Side) 投入：' : '副牌组 (Side) 投入：'}</span>
-              <span class="card-modal-deck-count-num" id="modalSideCountDisplay" style="color:#c084fc;">${currentSideQty} 張</span>
+              <span class="card-modal-deck-count-num" id="modalSideCountDisplay" style="color:#c084fc;">${currentSideQty} ${lang === 'zh_tw' ? '張' : '张'}</span>
             </div>
             <div class="card-modal-qty-ctrls">
               <button class="card-modal-qty-btn" id="btnModalSideMinus" ${currentSideQty <= 0 ? 'disabled' : ''} title="${lang === 'zh_tw' ? '從副牌組減少 1 張' : '从副牌组减少 1 张'}">－</button>
@@ -7328,7 +7345,7 @@
       });
 
       searchInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           const val = searchInput.value.trim();
           if (val) saveSearchHistory(val);
         }
@@ -7869,7 +7886,7 @@
         setPlayerName(drawerPlayerNameInput.value);
       });
       drawerPlayerNameInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           drawerPlayerNameInput.blur();
         }
@@ -7975,7 +7992,7 @@
     if (btnConfirmDeckModal) btnConfirmDeckModal.addEventListener('click', handleConfirmDeckName);
     if (deckNameInput) {
       deckNameInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           handleConfirmDeckName();
         } else if (e.key === 'Escape') {

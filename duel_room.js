@@ -606,34 +606,54 @@
       clearTimeout(peerUnavailableTimer);
       peerUnavailableTimer = null;
     }
+    let sentGoodbye = false;
     if (activeRole === 'host' && activeRoomCode) {
       sendEnvelopeFromHost(null, 'ROOM_CLOSED', {});
+      sentGoodbye = true;
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
         window.ygoDuel.close();
       }
     } else if (activeRole === 'guest' && activeRoomCode) {
       sendEnvelopeToHost('LEAVE_ROOM', {});
+      sentGoodbye = true;
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
         window.ygoDuel.close();
       }
     }
-    for (const [, conn] of guestConns.entries()) {
-      try { conn.close(); } catch (e) {}
-    }
+    const connsToClose = Array.from(guestConns.values());
     guestConns.clear();
     hostMemberDecks.clear();
-    if (hostConn) {
-      try { hostConn.close(); } catch (e) {}
-      hostConn = null;
+    const oldHostConn = hostConn;
+    hostConn = null;
+    const oldPeer = peerInstance;
+    peerInstance = null;
+    const oldBc = bcChannel;
+    bcChannel = null;
+    if (oldBc) {
+      try { oldBc.onmessage = null; } catch (e) {}
     }
-    if (peerInstance) {
-      try { peerInstance.destroy(); } catch (e) {}
-      peerInstance = null;
+
+    const finalizeClose = () => {
+      for (const conn of connsToClose) {
+        try { conn.close(); } catch (e) {}
+      }
+      if (oldHostConn) {
+        try { oldHostConn.close(); } catch (e) {}
+      }
+      if (oldPeer) {
+        try { oldPeer.destroy(); } catch (e) {}
+      }
+      if (oldBc) {
+        try { oldBc.close(); } catch (e) {}
+      }
+    };
+    if (sentGoodbye && (connsToClose.length > 0 || oldHostConn || oldPeer || oldBc)) {
+      // 延後 150ms 關閉 WebRTC DataChannel / Peer，確保 ROOM_CLOSED 或 LEAVE_ROOM 封包先完整送達對方
+      setTimeout(finalizeClose, 150);
+    } else {
+      finalizeClose();
     }
-    if (bcChannel) {
-      try { bcChannel.close(); } catch (e) {}
-      bcChannel = null;
-    }
+
     activeRole = null;
     activeRoomCode = '';
     roomState = null;

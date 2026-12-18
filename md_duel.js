@@ -158,10 +158,6 @@
     return window.ygoApp || null;
   }
 
-  function getPsct() {
-    return window.ygoPsctEngine || null;
-  }
-
   function isTw() {
     const app = getApp();
     return !app || app.state.currentLang !== 'zh_cn';
@@ -198,11 +194,6 @@
   function getCardMeta(cardId) {
     const code = Number(cardId);
     if (!code) return null;
-    const psct = getPsct();
-    if (psct) {
-      const m = psct.getCardMeta(code);
-      if (m) return m;
-    }
     const app = getApp();
     return (app && app.state && app.state.allCards.get(code)) || null;
   }
@@ -232,8 +223,6 @@
     if (app && typeof app.getCardImageUrls === 'function') {
       return app.getCardImageUrls(code, tier)[0];
     }
-    const psct = getPsct();
-    if (psct) return psct.getCardPrimaryImg(code);
     return tier === 'full'
       ? `https://cdn.233.momobako.com/ygoimg/jp/${code}.webp`
       : `https://cdn.233.momobako.com/ygoimg/jp/${code}.webp!half`;
@@ -2014,13 +2003,22 @@ end
         const candInstId = locToInstId.get(makeLocKey(tg.ocgController, tg.ocgLocation, tg.ocgSequence, -1)) || null;
         const candInst = candInstId ? cards[candInstId] : null;
         const sameCard = Boolean(candInst && (!tg.code || Number(candInst.cardId) === Number(tg.code)));
-        if (!tg.lost) {
+        if (!isTargetPermanentlyLost(tg)) {
           if (!sameCard) {
             tg.lost = true;
             tg.lostReason = 'left';
+            tg.instId = null;
           } else if (tg.targetedWhileFaceUp && candInst && !candInst.isFaceUp) {
             tg.lost = true;
             tg.lostReason = 'facedown';
+            tg.instId = null;
+            tg.isFaceUp = false;
+          } else if (tg.lost && tg.lostReason === 'facedown' && candInst && candInst.isFaceUp) {
+            // 同串連鎖內若由裡側再翻回表側，還原為有效表側指定狀態
+            tg.lost = false;
+            tg.lostReason = '';
+            tg.instId = candInstId;
+            tg.isFaceUp = true;
           }
         }
         const liveInstId = (!tg.lost && sameCard) ? candInstId : null;
@@ -2166,53 +2164,87 @@ end
     return `${getPlayerName(duelState.turnPlayer)} — ${phNames[duelState.phase] || duelState.phase}`;
   }
 
+  function isTargetPermanentlyLost(tg) {
+    return Boolean(tg && tg.lost && tg.lostReason !== 'facedown');
+  }
+
+  function rebuildActiveTargetKeys() {
+    if (!duelState || !duelState.chainTargetsByLinkNo) return;
+    const stillActive = new Set();
+    for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+      if (!Array.isArray(list)) continue;
+      for (const tg of list) {
+        if (tg && !tg.lost && tg.instId) stillActive.add(tg.instId);
+      }
+    }
+    duelState.activeTargetKeys = Array.from(stillActive);
+  }
+
   function invalidateChainTargetsAt(ocgCtrl, ocgLoc, ocgSeq, reason = 'left', opts = {}) {
     if (!duelState || !duelState.chainTargetsByLinkNo) return;
     const cNum = Number(ocgCtrl);
-    const lNum = Number(ocgLoc);
-    const sNum = Number(ocgSeq);
+    const { loc: lNum, seq: sNum } = normalizeOcgLoc(ocgLoc, ocgSeq);
     const onlyIfWasFaceUp = Boolean(opts && opts.onlyIfWasFaceUp);
     const shiftSamePile = Boolean(opts && opts.shiftSamePile);
     let anyChanged = false;
     for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
       if (!Array.isArray(list)) continue;
       for (const tg of list) {
-        if (!tg || tg.lost) continue;
-        if (Number(tg.ocgController) === cNum && Number(tg.ocgLocation) === lNum) {
-          if (Number(tg.ocgSequence) === sNum) {
+        if (!tg || isTargetPermanentlyLost(tg)) continue;
+        const tNorm = normalizeOcgLoc(tg.ocgLocation, tg.ocgSequence);
+        if (Number(tg.ocgController) === cNum && tNorm.loc === lNum) {
+          if (tNorm.seq === sNum) {
             if (onlyIfWasFaceUp && !tg.targetedWhileFaceUp) continue;
+            if (reason === 'facedown' && tg.lost && tg.lostReason === 'facedown') continue;
             tg.lost = true;
             tg.lostReason = reason;
             tg.instId = null;
             if (reason === 'facedown') tg.isFaceUp = false;
             anyChanged = true;
-          } else if (shiftSamePile && Number(tg.ocgSequence) > sNum) {
-            tg.ocgSequence = Number(tg.ocgSequence) - 1;
+          } else if (shiftSamePile && tNorm.seq > sNum) {
+            tg.ocgSequence = tNorm.seq - 1;
           }
         }
       }
     }
-    if (anyChanged && Array.isArray(duelState.activeTargetKeys)) {
-      const stillActive = new Set();
-      for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
-        if (!Array.isArray(list)) continue;
-        for (const tg of list) {
-          if (tg && !tg.lost && tg.instId) stillActive.add(tg.instId);
+    if (anyChanged) rebuildActiveTargetKeys();
+  }
+
+  function restoreChainTargetsAt(ocgCtrl, ocgLoc, ocgSeq) {
+    if (!duelState || !duelState.chainTargetsByLinkNo) return;
+    const cNum = Number(ocgCtrl);
+    const { loc: lNum, seq: sNum } = normalizeOcgLoc(ocgLoc, ocgSeq);
+    const liveId = duelState.locToInstId ? (duelState.locToInstId.get(makeLocKey(cNum, lNum, sNum, -1)) || null) : null;
+    let anyChanged = false;
+    for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
+      if (!Array.isArray(list)) continue;
+      for (const tg of list) {
+        if (!tg || !tg.lost || tg.lostReason !== 'facedown') continue;
+        const tNorm = normalizeOcgLoc(tg.ocgLocation, tg.ocgSequence);
+        if (Number(tg.ocgController) === cNum && tNorm.loc === lNum && tNorm.seq === sNum) {
+          tg.lost = false;
+          tg.lostReason = '';
+          tg.isFaceUp = true;
+          if (liveId) tg.instId = liveId;
+          anyChanged = true;
         }
       }
-      duelState.activeTargetKeys = Array.from(stillActive);
     }
+    if (anyChanged) rebuildActiveTargetKeys();
   }
 
   function relocateChainTargets(fromCtrl, fromLoc, fromSeq, toCtrl, toLoc, toSeq) {
     if (!duelState || !duelState.chainTargetsByLinkNo) return;
-    const fc = Number(fromCtrl), fl = Number(fromLoc), fs = Number(fromSeq);
-    const tc = Number(toCtrl), tl = Number(toLoc), ts = Number(toSeq);
+    const fc = Number(fromCtrl);
+    const { loc: fl, seq: fs } = normalizeOcgLoc(fromLoc, fromSeq);
+    const tc = Number(toCtrl);
+    const { loc: tl, seq: ts } = normalizeOcgLoc(toLoc, toSeq);
     for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
       if (!Array.isArray(list)) continue;
       for (const tg of list) {
-        if (!tg || tg.lost) continue;
-        if (Number(tg.ocgController) === fc && Number(tg.ocgLocation) === fl && Number(tg.ocgSequence) === fs) {
+        if (!tg || isTargetPermanentlyLost(tg)) continue;
+        const tNorm = normalizeOcgLoc(tg.ocgLocation, tg.ocgSequence);
+        if (Number(tg.ocgController) === fc && tNorm.loc === fl && tNorm.seq === fs) {
           tg.ocgController = tc;
           tg.ocgLocation = tl;
           tg.ocgSequence = ts;
@@ -2225,13 +2257,16 @@ end
 
   function swapChainTargets(card1, card2) {
     if (!duelState || !duelState.chainTargetsByLinkNo || !card1 || !card2) return;
-    const c1 = Number(card1.controller), l1 = Number(card1.location), s1 = Number(card1.sequence);
-    const c2 = Number(card2.controller), l2 = Number(card2.location), s2 = Number(card2.sequence);
+    const c1 = Number(card1.controller);
+    const { loc: l1, seq: s1 } = normalizeOcgLoc(card1.location, card1.sequence);
+    const c2 = Number(card2.controller);
+    const { loc: l2, seq: s2 } = normalizeOcgLoc(card2.location, card2.sequence);
     for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
       if (!Array.isArray(list)) continue;
       for (const tg of list) {
-        if (!tg || tg.lost) continue;
-        const mc = Number(tg.ocgController), ml = Number(tg.ocgLocation), ms = Number(tg.ocgSequence);
+        if (!tg || isTargetPermanentlyLost(tg)) continue;
+        const mc = Number(tg.ocgController);
+        const { loc: ml, seq: ms } = normalizeOcgLoc(tg.ocgLocation, tg.ocgSequence);
         if (mc === c1 && ml === l1 && ms === s1) {
           tg.ocgController = c2;
           tg.ocgLocation = l2;
@@ -2263,6 +2298,7 @@ end
         duelState.chainTargetsByLinkNo = {};
         duelState.activeTargetKeys = [];
         duelState.lingeringCardCodes = [];
+        duelState.pendingLingeringByLinkNo = {};
         duelState.turnUsedHoptKeys = [];
         duelState.turnCutInShownCodes = [];
         duelState.resolvingChainNo = 0;
@@ -2311,10 +2347,17 @@ end
           duelState.lastSelectHintByPlayer[m.player] = m.hint;
         } else if (m.hint_type === OcgHintType.OPSELECTED) {
           const hintBi = BigInt(m.hint || 0);
-          // 盈彩月夜之朔 斯奎茲 (47605577) 僅在選擇第 1 個選項 (subIdx=2: 對方檢索時抽1張) 時才掛上持續效果徽章
-          if (hintBi === ((47605577n << 4n) | 2n)) {
-            if (!duelState.lingeringCardCodes.includes(47605577)) {
-              duelState.lingeringCardCodes.push(47605577);
+          // 盈彩月夜之朔 斯奎茲 (47605577) 僅在選擇第 1 個選項 (subIdx=2: 對方檢索時抽1張) 時才掛上持續效果徽章（ocgcore Stringid 採 20-bit 位移）
+          if (hintBi === ((47605577n << 20n) | 2n)) {
+            const activeLinkNo = Number(duelState.resolvingChainNo || 0);
+            const curChainNo = Number((duelState.lastChainingInfo && duelState.lastChainingInfo.chainSize) || 0);
+            if (activeLinkNo > 0) {
+              if (!duelState.lingeringCardCodes.includes(47605577)) {
+                duelState.lingeringCardCodes.push(47605577);
+              }
+            } else if (curChainNo > 0) {
+              if (!duelState.pendingLingeringByLinkNo) duelState.pendingLingeringByLinkNo = {};
+              duelState.pendingLingeringByLinkNo[curChainNo] = 47605577;
             }
           }
           const optTxt = decodeDescriptionBigInt(m.hint);
@@ -2493,6 +2536,7 @@ end
           invalidateChainTargetsAt(m.controller, m.location, m.sequence, 'facedown', { onlyIfWasFaceUp: true });
         } else {
           duelState.setTurnByLocKey.delete(locKey);
+          restoreChainTargetsAt(m.controller, m.location, m.sequence);
         }
         const canShowName = Number(m.code || 0) > 0 && (wasFaceUp || !isNowFaceDown);
         const cardLbl = canShowName ? `「${getCardNameByCode(m.code)}」` : t('裡側卡片', '里侧卡片');
@@ -2544,11 +2588,10 @@ end
         const verb = m.chain_size > 1 ? t('連鎖發動', '连锁发动') : t('發動', '发动');
         pushLog(`[CL${m.chain_size}] ${getPlayerName(side)} ${verb}「${cardName}」${sym ? ` ${sym}` : ''}`, 'chain');
         duelState.bannerMsg = `CL${m.chain_size}：${getPlayerName(side)} ${verb}「${cardName}」${sym}`;
-        // 紀錄已知本回合持續適用型手坑（多多迷寶 / 增殖的G / 鎖鳥 / 次元吸引者），方便在場上狀態列即時顯示適用中！（斯奎茲 47605577 改於 OPSELECTED 選中第 1 選項時才加入）
-        if ([42141493, 84192580, 87126721, 23434538, 94145021, 3055018].includes(Number(m.code))) {
-          if (!duelState.lingeringCardCodes.includes(Number(m.code))) {
-            duelState.lingeringCardCodes.push(Number(m.code));
-          }
+        // 紀錄已知本回合持續適用型手坑（多多迷寶 / 增殖的G / 鎖鳥 / 次元吸引者 91800273），待 CHAIN_SOLVED 未被無效時才正式掛上徽章（斯奎茲 47605577 改於 OPSELECTED 選中第 1 選項時加入）
+        if ([42141493, 84192580, 87126721, 23434538, 94145021, 91800273].includes(Number(m.code))) {
+          if (!duelState.pendingLingeringByLinkNo) duelState.pendingLingeringByLinkNo = {};
+          duelState.pendingLingeringByLinkNo[Number(m.chain_size)] = Number(m.code);
         }
         return {
           // 初始連鎖速度 X1 = 2000ms (2秒)，切換 X2 兩倍速 = 1000ms (1秒)
@@ -2582,6 +2625,10 @@ end
 
       case OcgMessageType.CHAIN_NEGATED:
       case OcgMessageType.CHAIN_DISABLED: {
+        const negNo = Number(m.chain_size || 0);
+        if (negNo > 0 && duelState.pendingLingeringByLinkNo) {
+          delete duelState.pendingLingeringByLinkNo[negNo];
+        }
         pushLog(`[CL${m.chain_size}] ${t('連鎖發動或效果被無效！', '连锁发动或效果被无效！')}`, 'interrupt');
         return {
           beatMs: Math.round(chainBeatMs * 0.8),
@@ -2599,6 +2646,13 @@ end
         if (solvedNo > 0 && duelState.chainTargetsByLinkNo && duelState.chainTargetsByLinkNo[solvedNo]) {
           delete duelState.chainTargetsByLinkNo[solvedNo];
         }
+        if (solvedNo > 0 && duelState.pendingLingeringByLinkNo && duelState.pendingLingeringByLinkNo[solvedNo]) {
+          const lingCode = Number(duelState.pendingLingeringByLinkNo[solvedNo]);
+          delete duelState.pendingLingeringByLinkNo[solvedNo];
+          if (lingCode > 0 && !duelState.lingeringCardCodes.includes(lingCode)) {
+            duelState.lingeringCardCodes.push(lingCode);
+          }
+        }
         break;
       }
 
@@ -2606,6 +2660,7 @@ end
         duelState.resolvingChainNo = 0;
         duelState.lastChainingInfo = null;
         duelState.chainTargetsByLinkNo = {};
+        duelState.pendingLingeringByLinkNo = {};
         duelState.activeTargetKeys = [];
         duelState.bannerMsg = formatCurrentPhaseBanner();
         return { clearSpotlightAfter: true };
@@ -2922,7 +2977,7 @@ end
             for (const list of Object.values(duelState.chainTargetsByLinkNo)) {
               if (!Array.isArray(list)) continue;
               for (const tg of list) {
-                if (!tg || tg.lost) continue;
+                if (!tg || isTargetPermanentlyLost(tg)) continue;
                 const key = makeLocKey(tg.ocgController, tg.ocgLocation, tg.ocgSequence, -1);
                 const dest = remapByKey.get(key);
                 if (dest) {
@@ -2968,11 +3023,16 @@ end
             relocateChainTargets(m.from.controller, m.from.location, m.from.sequence, m.to.controller, m.to.location, m.to.sequence);
             if ((Number(m.to.position || 0) & ocgMod.OcgPosition.FACEDOWN) !== 0) {
               invalidateChainTargetsAt(m.to.controller, m.to.location, m.to.sequence, 'facedown', { onlyIfWasFaceUp: true });
+            } else if ((Number(m.to.position || 0) & ocgMod.OcgPosition.FACEUP) !== 0) {
+              restoreChainTargetsAt(m.to.controller, m.to.location, m.to.sequence);
             }
           } else {
             const shiftSamePile =
               Number(m.from.location) !== Number(m.to.location) &&
-              (Number(m.from.location) === OcgLocation.GRAVE || Number(m.from.location) === OcgLocation.REMOVED);
+              (Number(m.from.location) === OcgLocation.GRAVE ||
+                Number(m.from.location) === OcgLocation.REMOVED ||
+                Number(m.from.location) === OcgLocation.HAND ||
+                Number(m.from.location) === OcgLocation.EXTRA);
             invalidateChainTargetsAt(m.from.controller, m.from.location, m.from.sequence, 'left', { shiftSamePile });
           }
         }
@@ -4015,9 +4075,6 @@ end
   function mountRemoteDuelWindowIfNeeded() {
     const app = getApp();
     if (app && typeof app.closeDeckDrawer === 'function') app.closeDeckDrawer();
-    if (window.ygoSimulator && typeof window.ygoSimulator.close === 'function') {
-      window.ygoSimulator.close();
-    }
     const root = document.getElementById('mdDuelRoot');
     if (!root) return false;
     if (!isOpen) {
@@ -5808,6 +5865,7 @@ end
       stats: { maxSingleDamage: 0, maxChainLength: 0, summonCount: 0 },
       setTurnByLocKey: new Map(),
       lingeringCardCodes: [],
+      pendingLingeringByLinkNo: {},
       playerHints: [],
       chainTargetsByLinkNo: {},
       activeTargetKeys: [],
@@ -5854,9 +5912,56 @@ end
     activeDuelHandle = null;
   }
 
+  function closeDeckLimitAlertModal() {
+    const modal = document.getElementById('deckLimitAlertModal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  function showDeckLimitAlertModal(overItems) {
+    const modal = document.getElementById('deckLimitAlertModal');
+    const titleEl = document.getElementById('deckLimitAlertTitle');
+    const bodyEl = document.getElementById('deckLimitAlertBody');
+    const confirmBtn = document.getElementById('btnConfirmDeckLimitAlert');
+    const closeBtn = document.getElementById('btnCloseDeckLimitAlert');
+    if (!modal || !bodyEl) {
+      toast(t('牌組張數超出上限，請先調整後再開始對戰', '卡组张数超出上限，请先调整后再开始对战'));
+      return;
+    }
+
+    if (titleEl) titleEl.textContent = t('超出牌組上限', '超出卡组上限');
+    if (confirmBtn) confirmBtn.textContent = t('返回調整', '返回调整');
+
+    const rowsHtml = overItems.map(item => `
+      <div class="deck-limit-row">
+        <span>${esc(item.label)}</span>
+        <span><strong class="deck-count-over">${item.count}</strong> / ${item.limit}</span>
+      </div>
+    `).join('');
+
+    bodyEl.innerHTML = `
+      <div class="deck-limit-desc">${t('目前牌組張數已超出規定上限，無法開始對戰。請先將下列區域調整至上限以內：', '当前卡组张数已超出规定上限，无法开始对战。请先将下列区域调整至上限以内：')}</div>
+      <div class="deck-limit-list">${rowsHtml}</div>
+    `;
+
+    if (!modal.dataset.bound) {
+      modal.dataset.bound = '1';
+      if (closeBtn) closeBtn.addEventListener('click', closeDeckLimitAlertModal);
+      if (confirmBtn) confirmBtn.addEventListener('click', closeDeckLimitAlertModal);
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeDeckLimitAlertModal();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && modal.classList.contains('open')) {
+          closeDeckLimitAlertModal();
+        }
+      });
+    }
+
+    modal.classList.add('open');
+  }
+
   function openDuelMode(opts = {}) {
     const app = getApp();
-    const psct = getPsct();
     if (!app) return;
 
     roomHostCtx = null;
@@ -5882,15 +5987,12 @@ end
     if (mainCount > 60) overItems.push({ label: t('主牌組 (Main Deck)', '主卡组 (Main Deck)'), count: mainCount, limit: 60 });
     if (extraCount > 15) overItems.push({ label: t('額外牌組 (Extra Deck)', '额外卡组 (Extra Deck)'), count: extraCount, limit: 15 });
     if (sideCount > 15) overItems.push({ label: t('副牌組 (Side Deck)', '副卡组 (Side Deck)'), count: sideCount, limit: 15 });
-    if (overItems.length > 0 && psct && psct.showDeckLimitAlertModal) {
-      psct.showDeckLimitAlertModal(overItems);
+    if (overItems.length > 0) {
+      showDeckLimitAlertModal(overItems);
       return;
     }
 
     if (typeof app.closeDeckDrawer === 'function') app.closeDeckDrawer();
-    if (window.ygoSimulator && typeof window.ygoSimulator.close === 'function') {
-      window.ygoSimulator.close();
-    }
 
     const root = document.getElementById('mdDuelRoot');
     if (!root) return;
@@ -7357,7 +7459,6 @@ end
           <button type="button" class="mdd-btn" id="mddBtnExit">${t('返回組牌', '返回组牌')}</button>
           <button type="button" class="mdd-btn mdd-btn-danger" id="mddBtnSurrender" style="display:none;">${t('投降', '投降')}</button>
           <button type="button" class="mdd-btn mdd-btn-primary" id="mddBtnRematch">${t('重新對戰', '重新对战')}</button>
-          <button type="button" class="mdd-btn mdd-btn-ghost" id="mddBtnSoloMode">${t('切換單人沙盒', '切换单人沙盒')}</button>
           <span class="mdd-role-badge" id="mddRoleBadge" style="display:none;"></span>
           <span class="mdd-match-badge" id="mddMatchBadge" style="display:none;"></span>
           <span class="mdd-engine-badge" id="mddEngineBadge">ygopro-core.wasm</span>
@@ -7410,12 +7511,6 @@ end
         return;
       }
       openAiMatchSetupModal();
-    });
-    document.getElementById('mddBtnSoloMode').addEventListener('click', () => {
-      closeDuelMode();
-      if (window.ygoSimulator && typeof window.ygoSimulator.openSolo === 'function') {
-        window.ygoSimulator.openSolo();
-      }
     });
 
     const turboBtn = document.getElementById('mddBtnTurbo');
@@ -7657,8 +7752,6 @@ end
     }
     const rematchBtn = document.getElementById('mddBtnRematch');
     if (rematchBtn) rematchBtn.style.display = isRoom ? 'none' : '';
-    const soloBtn = document.getElementById('mddBtnSoloMode');
-    if (soloBtn) soloBtn.style.display = isRoom ? 'none' : '';
     const surrenderBtn = document.getElementById('mddBtnSurrender');
     if (surrenderBtn) {
       const inSetupOrSide = currentPrompt && ['ai_match_setup', 'match_side_deck', 'match_side_wait', 'loading_wasm', 'coin_toss', 'coin_toss_wait'].includes(currentPrompt.kind);
@@ -9053,19 +9146,12 @@ end
           </div>
           <div class="mdd-modal-foot">
             <button type="button" class="mdd-btn" id="mddGuideCopyUrlBtn">${t('複製本地對戰網址', '复制本地对战网址')}</button>
-            <button type="button" class="mdd-btn" id="mddGuideSoloBtn">${t('改用離線單人沙盒', '改用离线单人沙盒')}</button>
             <button type="button" class="mdd-btn mdd-btn-primary" id="mddGuideBackBtn">${t('返回組牌', '返回组牌')}</button>
           </div>
         </div>
       `;
       document.getElementById('mddGuideCloseX').addEventListener('click', closeDuelMode);
       document.getElementById('mddGuideBackBtn').addEventListener('click', closeDuelMode);
-      document.getElementById('mddGuideSoloBtn').addEventListener('click', () => {
-        closeDuelMode();
-        if (window.ygoSimulator && typeof window.ygoSimulator.openSolo === 'function') {
-          window.ygoSimulator.openSolo();
-        }
-      });
       document.getElementById('mddGuideCopyUrlBtn').addEventListener('click', () => {
         const localUrl = 'http://127.0.0.1:8765/index.html';
         const fallbackCopyUrl = () => {
@@ -10116,7 +10202,7 @@ end
       const inspectStackCode = Number(pr._inspectStackCode || 0);
       const formatLostTag = (tg) => {
         if (!tg || !tg.lost) return '';
-        if (tg.lostReason === 'facedown') return t('已裡側覆蓋・對象失效', '已里侧盖放・对象失效');
+        if (tg.lostReason === 'facedown') return t('已裡側覆蓋', '已里侧盖放');
         return t('已離場・對象失效', '已离场・对象失效');
       };
       const renderTargetInlineTxt = (tg) => {
@@ -10137,8 +10223,11 @@ end
                 const tArtId = tCode > 0 ? resolveDuelArtId(tCode, tg.uiSide) : 0;
                 const isSelfTgt = tg.uiSide === 0;
                 const lostTag = formatLostTag(tg);
+                const stateCls = tg.lost
+                  ? (tg.lostReason === 'facedown' ? 'is-target-facedown' : 'is-target-lost')
+                  : '';
                 return `
-                  <div class="mdd-target-chip ${isSelfTgt ? 'is-self-target' : 'is-opp-target'} ${tg.lost ? 'is-target-lost' : ''} ${inspectStackCode === tCode && tCode > 0 ? 'is-inspecting' : ''}" ${tCode > 0 ? `data-dchain-stack-code="${tCode}"` : ''}>
+                  <div class="mdd-target-chip ${isSelfTgt ? 'is-self-target' : 'is-opp-target'} ${stateCls} ${inspectStackCode === tCode && tCode > 0 ? 'is-inspecting' : ''}" ${tCode > 0 ? `data-dchain-stack-code="${tCode}"` : ''}>
                     <div class="mdd-target-chip-thumb">
                       ${tCode > 0
                         ? `<img class="mdd-card-img" src="${getCardPrimaryImg(tCode, 'thumb', tg.uiSide)}" alt="" onerror="window.ygoApp && window.ygoApp.handleImageError(this, ${tArtId})">`
@@ -10420,4 +10509,18 @@ end
       loadedScripts: [...luaMemoryCache.keys()]
     })
   };
+
+  function bindDuelEntryButton() {
+    const startBtn = document.getElementById('btnStartSimulator');
+    if (startBtn && !startBtn.dataset.duelBound) {
+      startBtn.dataset.duelBound = '1';
+      startBtn.addEventListener('click', () => openDuelMode());
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindDuelEntryButton);
+  } else {
+    bindDuelEntryButton();
+  }
 })();

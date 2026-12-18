@@ -4023,9 +4023,18 @@
     if (/^ydke:\/\//i.test(token)) {
       try { return decodeYdkeUrl(token); } catch (e) { return null; }
     }
-    const embeddedYdke = txt.match(/ydke:\/\/[^\s"'<>]+/i);
-    if (embeddedYdke) {
-      try { return decodeYdkeUrl(embeddedYdke[0]); } catch (e) { }
+    const ydkeCandidates = [
+      txt.match(/ydke:\/\/[A-Za-z0-9+/=_%\r\n\t -]*![A-Za-z0-9+/=_%\r\n\t -]*![A-Za-z0-9+/=_%\r\n\t -]*!/i),
+      txt.match(/ydke:\/\/[^\s"'<>]+/i),
+      txt.match(/ydke:\/\/[A-Za-z0-9+/=_%\r\n\t -]*![A-Za-z0-9+/=_%\r\n\t -]*!/i),
+      txt.match(/ydke:\/\/[A-Za-z0-9+/=_%\r\n\t -]*!/i)
+    ];
+    for (const m of ydkeCandidates) {
+      if (!m || !m[0]) continue;
+      try {
+        const res = decodeYdkeUrl(m[0]);
+        if (res) return res;
+      } catch (e) { }
     }
     try {
       const parsed = JSON.parse(fromUrlSafeBase64(token));
@@ -5828,14 +5837,18 @@
     await tesseractLoadPromise;
   }
 
+  function scannerTxt(tw, cn) {
+    return state.currentLang === 'zh_tw' ? tw : cn;
+  }
+
   async function getTesseractWorker(mode) {
     await ensureTesseractLoaded();
     if (typeof Tesseract === 'undefined') {
-      throw new Error('Tesseract.js OCR 庫未載入，請確認網路連線');
+      throw new Error(scannerTxt('Tesseract.js OCR 庫未載入，請確認網路連線', 'Tesseract.js OCR 库未加载，请确认网络连接'));
     }
     if (mode === 'passcode') {
       if (!scannerWorkerPasscode) {
-        updateScannerStatus('正在載入卡密辨識引擎...', 'loading');
+        updateScannerStatus(scannerTxt('正在載入卡密辨識引擎...', '正在加载卡密识别引擎...'), 'loading');
         const worker = await Tesseract.createWorker('eng');
         await worker.setParameters({
           tessedit_char_whitelist: '0123456789ODQILlSZSB',
@@ -5846,7 +5859,7 @@
       return scannerWorkerPasscode;
     } else {
       if (!scannerWorkerName) {
-        updateScannerStatus('正在載入卡名辨識引擎...', 'loading');
+        updateScannerStatus(scannerTxt('正在載入卡名辨識引擎...', '正在加载卡名识别引擎...'), 'loading');
         // 載入日文 + 繁中 + 英文，95% 以上實體遊戲王卡均為日文或中文
         const worker = await Tesseract.createWorker('jpn+chi_tra+eng');
         await worker.setParameters({
@@ -5863,12 +5876,12 @@
     if (!video) return;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      updateScannerStatus('⚠️ 此環境不支援攝影鏡頭直接存取，請點選「相簿選圖」', 'error');
-      showToast('此瀏覽器不支援相機直接存取');
+      updateScannerStatus(scannerTxt('⚠️ 此環境不支援攝影鏡頭直接存取，請點選「相簿選圖」', '⚠️ 此环境不支持摄影镜头直接访问，请点击「相册选图」'), 'error');
+      showToast(scannerTxt('此瀏覽器不支援相機直接存取', '此浏览器不支持相机直接访问'));
       return;
     }
 
-    updateScannerStatus('正在啟動相機...', 'loading');
+    updateScannerStatus(scannerTxt('正在啟動相機...', '正在启动相机...'), 'loading');
     stopScannerCameraTracks();
 
     try {
@@ -5887,20 +5900,31 @@
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       }
 
+      if (!isScannerOpen) {
+        try { stream.getTracks().forEach(tr => tr.stop()); } catch (_) {}
+        return;
+      }
+
       scannerStream = stream;
       video.srcObject = stream;
       video.setAttribute('playsinline', 'true');
       await video.play();
 
-      updateScannerStatus('請將卡片對準框內...');
+      if (!isScannerOpen) {
+        stopScannerCameraTracks();
+        return;
+      }
+
+      updateScannerStatus(scannerTxt('請將卡片對準框內...', '请将卡片对准框内...'));
       startScannerFrameLoop();
     } catch (err) {
       console.error('無法啟動相機:', err);
-      let errMsg = '相機啟動失敗 (請確認已允許權限)';
+      if (!isScannerOpen) return;
+      let errMsg = scannerTxt('相機啟動失敗 (請確認已允許權限)', '相机启动失败 (请确认已允许权限)');
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        errMsg = '⚠️ 請允許相機使用權限，或點選下方「相簿選圖」';
+        errMsg = scannerTxt('⚠️ 請允許相機使用權限，或點選下方「相簿選圖」', '⚠️ 请允许相机使用权限，或点击下方「相册选图」');
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        errMsg = '⚠️ 找不到可用的攝影鏡頭，請使用「相簿選圖」';
+        errMsg = scannerTxt('⚠️ 找不到可用的攝影鏡頭，請使用「相簿選圖」', '⚠️ 找不到可用的摄影镜头，请使用「相册选图」');
       }
       updateScannerStatus(errMsg, 'error');
       showToast(errMsg);
@@ -6026,7 +6050,7 @@
 
   async function toggleScannerTorch() {
     if (!scannerStream) {
-      showToast('相機尚未啟動');
+      showToast(scannerTxt('相機尚未啟動', '相机尚未启动'));
       return;
     }
     const track = scannerStream.getVideoTracks()[0];
@@ -6034,7 +6058,7 @@
     try {
       const caps = track.getCapabilities ? track.getCapabilities() : {};
       if (!caps.torch) {
-        showToast('目前鏡頭不支援閃光燈 / 補光燈');
+        showToast(scannerTxt('目前鏡頭不支援閃光燈 / 補光燈', '当前镜头不支持闪光灯 / 补光灯'));
         return;
       }
       scannerTorchActive = !scannerTorchActive;
@@ -6045,7 +6069,7 @@
       if (btnTorch) btnTorch.classList.toggle('active', scannerTorchActive);
     } catch (err) {
       console.warn('補光燈切換失敗:', err);
-      showToast('補光燈功能無法啟用');
+      showToast(scannerTxt('補光燈功能無法啟用', '补光灯功能无法启用'));
     }
   }
 
@@ -6555,7 +6579,7 @@
       const shutterBtn = document.getElementById('btnScannerShutter');
       if (shutterBtn) shutterBtn.disabled = true;
 
-      updateScannerStatus('正在將拍下的照片交由 AI 深度識別...', 'loading');
+      updateScannerStatus(scannerTxt('正在將拍下的照片交由 AI 深度識別...', '正在将拍下的照片交由 AI 深度识别...'), 'loading');
 
       let identifiedCard = null;
       let identifyMethod = 'ai';
@@ -6569,17 +6593,21 @@
           if (matchResult && matchResult.card) {
             identifiedCard = matchResult.card;
             identifyMethod = matchResult.method || 'name';
-            identifyName = matchResult.card.zh_tw?.name || matchResult.card.zh_cn?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id);
+            identifyName = state.currentLang === 'zh_tw'
+              ? (matchResult.card.zh_tw?.name || matchResult.card.zh_cn?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id))
+              : (matchResult.card.zh_cn?.name || matchResult.card.zh_tw?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id));
           }
         }
       } catch (geminiErr) {
         console.warn('Gemini AI 辨識未果，自動降級至本機 OCR 流程:', geminiErr);
       }
 
+      if (!isScannerOpen) return;
+
       // 6. 若線上 AI 未能確認，降級以本機 OCR 分析這張拍下的照片
       if (!identifiedCard) {
         try {
-          updateScannerStatus('正在進行本機備用字元識別...', 'loading');
+          updateScannerStatus(scannerTxt('正在進行本機備用字元識別...', '正在进行本地备用字符识别...'), 'loading');
           const worker = await getTesseractWorker(currentScannerMode);
           const snapImg = new Image();
           await new Promise((resolve) => {
@@ -6615,19 +6643,23 @@
         }
       }
 
+      if (!isScannerOpen) return;
+
       // 7. 判斷辨識結果
       if (identifiedCard) {
         handleScannerSuccess(identifyName, identifyMethod, identifiedCard);
         return;
       } else {
-        updateScannerStatus('未能辨識出卡片，請靠近卡面或調整光線後重試', 'error');
-        showToast('未能辨識出卡片，請靠近卡面或調整光線後重新拍攝');
+        updateScannerStatus(scannerTxt('未能辨識出卡片，請靠近卡面或調整光線後重試', '未能识别出卡片，请靠近卡面或调整光线后重试'), 'error');
+        showToast(scannerTxt('未能辨識出卡片，請靠近卡面或調整光線後重新拍攝', '未能识别出卡片，请靠近卡面或调整光线后重新拍摄'));
         // 辨識失敗時，2 秒後自動清除照片並恢復鏡頭即時取景
         setTimeout(() => {
           if (isScannerOpen) {
             clearCapturedPhoto();
-            startScannerFrameLoop();
-            updateScannerStatus('請將卡片對準框內...');
+            if (scannerStream) {
+              startScannerFrameLoop();
+              updateScannerStatus(scannerTxt('請將卡片對準框內...', '请将卡片对准框内...'));
+            }
           }
         }, 2200);
         return;
@@ -6667,7 +6699,7 @@
         .trim();
 
       if (cleanName.length >= 2 && !/[|._~:;]/.test(cleanName)) {
-        updateScannerStatus(`正在對焦：${cleanName.slice(0, 14)}...`);
+        updateScannerStatus(scannerTxt(`正在對焦：${cleanName.slice(0, 14)}...`, `正在对焦：${cleanName.slice(0, 14)}...`));
       }
       const matched = await resolveCardFromOcrText(rawText);
       if (matched) {
@@ -6697,7 +6729,7 @@
     };
 
     if (mode === 'passcode') {
-      updateScannerStatus(`成功辨識卡密：${result}`, 'success');
+      updateScannerStatus(scannerTxt(`成功辨識卡密：${result}`, `成功识别卡密：${result}`), 'success');
       setTimeout(async () => {
         closeScannerModal();
         const cardId = Number(result);
@@ -6710,18 +6742,18 @@
           openCardDetailModal(card.id || cardId);
         } else {
           applyScannedSearch(result);
-          showToast(`已找到卡密：${result}`);
+          showToast(scannerTxt(`已找到卡密：${result}`, `已找到卡密：${result}`));
         }
       }, 400);
     } else {
-      updateScannerStatus(`成功辨識卡名：${result}`, 'success');
+      updateScannerStatus(scannerTxt(`成功辨識卡名：${result}`, `成功识别卡名：${result}`), 'success');
       setTimeout(() => {
         closeScannerModal();
         applyScannedSearch(result);
         if (matchedCard && matchedCard.id) {
           openCardDetailModal(matchedCard.id);
         }
-        showToast(`已辨識卡名：${result}`);
+        showToast(scannerTxt(`已辨識卡名：${result}`, `已识别卡名：${result}`));
       }, 400);
     }
   }
@@ -6730,7 +6762,7 @@
   async function handleScannerFileUpload(file) {
     if (!file) return;
     clearCapturedPhoto(); // 先清除舊照片
-    updateScannerStatus('正在將相簿照片交由 AI 深度識別...', 'loading');
+    updateScannerStatus(scannerTxt('正在將相簿照片交由 AI 深度識別...', '正在将相册照片交由 AI 深度识别...'), 'loading');
 
     // 定格顯示相簿選取的照片
     const objectUrl = URL.createObjectURL(file);
@@ -6748,16 +6780,22 @@
       const img = new Image();
       img.onload = async () => {
         try {
+          if (!isScannerOpen) return;
           // 1. 優先採用 Gemini 視覺多模態 AI 分析 (高精準度秒速辨識)
           try {
             const b64 = getCompressedBase64(img, 1200, 1200, 0.85);
             currentCapturedBase64 = b64;
             const geminiRes = await recognizeCardWithGemini(b64);
+            if (!isScannerOpen) return;
             if (geminiRes) {
               const matchResult = await searchCardFromGeminiResult(geminiRes);
+              if (!isScannerOpen) return;
               if (matchResult && matchResult.card) {
+                const matchedDispName = state.currentLang === 'zh_tw'
+                  ? (matchResult.card.zh_tw?.name || matchResult.card.zh_cn?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id))
+                  : (matchResult.card.zh_cn?.name || matchResult.card.zh_tw?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id));
                 handleScannerSuccess(
-                  matchResult.card.zh_tw?.name || matchResult.card.zh_cn?.name || matchResult.card.en_name || matchResult.card.jp_name || String(matchResult.card.id),
+                  matchedDispName,
                   matchResult.method || 'name',
                   matchResult.card
                 );
@@ -6768,9 +6806,10 @@
             console.warn('Gemini 圖片辨識未果，自動降級至本機 Tesseract OCR 流程:', geminiErr);
           }
 
-          updateScannerStatus('正在進行本機深入掃描...', 'loading');
+          if (!isScannerOpen) return;
+          updateScannerStatus(scannerTxt('正在進行本機深入掃描...', '正在进行本地深入扫描...'), 'loading');
           const canvas = document.getElementById('scannerCanvas');
-          if (!canvas) return;
+          if (!canvas || !img.naturalWidth || !img.naturalHeight) return;
 
           // 針對解析度偏低圖片（例如手機縮圖或小於 650px 圖片），自動平滑升採樣 2x~3x，大幅強化文字筆畫特徵
           const upscale = (img.naturalWidth < 650) ? Math.min(3, Math.ceil(900 / img.naturalWidth)) : 1;
@@ -6787,6 +6826,7 @@
           try {
             const workerPass = await getTesseractWorker('passcode');
             const { data: fullResult } = await workerPass.recognize(canvas);
+            if (!isScannerOpen) return;
             let rawPass = extractPasscodeFromOcrText(fullResult && fullResult.text);
             if (rawPass) {
               const verified = await verifyOrCorrectPasscode(rawPass);
@@ -6799,29 +6839,34 @@
             // 針對左下角可能區域進行增強比對
             const subW = Math.round(cw * 0.45);
             const subH = Math.round(ch * 0.25);
-            const subCanvas = document.createElement('canvas');
-            subCanvas.width = subW * 2 + 30;
-            subCanvas.height = subH * 2 + 30;
-            const subCtx = subCanvas.getContext('2d');
-            subCtx.fillStyle = '#ffffff';
-            subCtx.fillRect(0, 0, subCanvas.width, subCanvas.height);
-            subCtx.imageSmoothingEnabled = true;
-            subCtx.imageSmoothingQuality = 'high';
-            subCtx.drawImage(canvas, 0, ch - subH, subW, subH, 15, 15, subW * 2, subH * 2);
+            if (subW >= 2 && subH >= 2) {
+              const subCanvas = document.createElement('canvas');
+              subCanvas.width = subW * 2 + 30;
+              subCanvas.height = subH * 2 + 30;
+              const subCtx = subCanvas.getContext('2d');
+              subCtx.fillStyle = '#ffffff';
+              subCtx.fillRect(0, 0, subCanvas.width, subCanvas.height);
+              subCtx.imageSmoothingEnabled = true;
+              subCtx.imageSmoothingQuality = 'high';
+              subCtx.drawImage(canvas, 0, ch - subH, subW, subH, 15, 15, subW * 2, subH * 2);
 
-            const { data: subResult } = await workerPass.recognize(subCanvas);
-            rawPass = extractPasscodeFromOcrText(subResult && subResult.text);
-            if (rawPass) {
-              const verified = await verifyOrCorrectPasscode(rawPass);
-              if (verified) {
-                handleScannerSuccess(String(verified.id), 'passcode', verified.card);
-                return;
+              const { data: subResult } = await workerPass.recognize(subCanvas);
+              if (!isScannerOpen) return;
+              rawPass = extractPasscodeFromOcrText(subResult && subResult.text);
+              if (rawPass) {
+                const verified = await verifyOrCorrectPasscode(rawPass);
+                if (verified) {
+                  handleScannerSuccess(String(verified.id), 'passcode', verified.card);
+                  return;
+                }
               }
             }
           } catch (_) { }
 
+          if (!isScannerOpen) return;
+
           // 2. 進行卡名條帶高精度裁切與對比度預處理 (支援日文、英文與中文)
-          updateScannerStatus('正在進行卡名深度辨識與比對...', 'loading');
+          updateScannerStatus(scannerTxt('正在進行卡名深度辨識與比對...', '正在进行卡名深度识别与比对...'), 'loading');
           const workerName = await getTesseractWorker('name');
 
           // 卡片規格比例裁切切片 (英文左偏從 6% 開始，日文稍長至 68% 寬度)
@@ -6832,6 +6877,8 @@
 
           let matched = null;
           for (const slice of slices) {
+            if (!isScannerOpen) return;
+            if (slice.sw < 2 || slice.sh < 2) continue;
             const pad = 24;
             const nameCanvas = document.createElement('canvas');
             nameCanvas.width = slice.sw + pad * 2;
@@ -6862,28 +6909,36 @@
             }
 
             const { data: nameResult } = await workerName.recognize(nameCanvas);
+            if (!isScannerOpen) return;
             const rawNameText = (nameResult && nameResult.text) ? nameResult.text : '';
             matched = await resolveCardFromOcrText(rawNameText);
             if (matched) break;
           }
 
+          if (!isScannerOpen) return;
+
           if (matched) {
             handleScannerSuccess(matched.name, 'name', matched.card);
           } else {
-            updateScannerStatus('未能在圖片中辨識出有效卡名或卡密，請重新選圖', 'error');
-            showToast('未在圖片中辨識出有效卡片');
+            updateScannerStatus(scannerTxt('未能在圖片中辨識出有效卡名或卡密，請重新選圖', '未能在图片中识别出有效卡名或卡密，请重新选图'), 'error');
+            showToast(scannerTxt('未在圖片中辨識出有效卡片', '未在图片中识别出有效卡片'));
             setTimeout(() => {
               if (isScannerOpen) {
                 clearCapturedPhoto();
-                startScannerFrameLoop();
-                updateScannerStatus('請將卡片對準框內...');
+                if (scannerStream) {
+                  startScannerFrameLoop();
+                  updateScannerStatus(scannerTxt('請將卡片對準框內...', '请将卡片对准框内...'));
+                } else {
+                  updateScannerStatus(scannerTxt('請點選下方「相簿選圖」重新選擇卡片圖片', '请点击下方「相册选图」重新选择卡片图片'));
+                }
               }
             }, 2200);
           }
         } catch (err) {
           console.error('圖片解析失敗:', err);
-          updateScannerStatus('圖片辨識失敗：' + (err.message || err), 'error');
-          showToast('圖片辨識失敗');
+          if (!isScannerOpen) return;
+          updateScannerStatus(scannerTxt('圖片辨識失敗：', '图片识别失败：') + (err.message || err), 'error');
+          showToast(scannerTxt('圖片辨識失敗', '图片识别失败'));
           clearCapturedPhoto();
         }
       };
@@ -7225,13 +7280,11 @@
     const modal = document.getElementById('lightboxModal');
     const img = document.getElementById('lightboxImg');
     if (!modal || !img) return;
-    img.src = imgUrl;
+    img.onerror = card ? () => handleImageError(img, card) : null;
     img.dataset.tryIndex = '0';
     img.dataset.imgTier = 'full';
     img.decoding = 'async';
-    if (card) {
-      img.onerror = () => handleImageError(img, card);
-    }
+    img.src = imgUrl;
     modal.classList.add('open');
   }
 
@@ -8178,10 +8231,8 @@
       });
     }
 
-    // 鍵盤快速鍵（依浮層 z-index 由上而下逐層關閉，避免一次關錯多層；演牌場／對戰／房間開啟時不干擾）
+    // 鍵盤快速鍵（依浮層 z-index 由上而下逐層關閉，避免一次關錯多層；對戰／房間開啟時不干擾）
     window.addEventListener('keydown', (e) => {
-      const simRoot = document.getElementById('comboSimulatorRoot');
-      if (simRoot && simRoot.classList.contains('active')) return;
       const duelRoot = document.getElementById('mdDuelRoot');
       if (duelRoot && duelRoot.classList.contains('active')) return;
 

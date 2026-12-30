@@ -174,11 +174,11 @@
         <!-- 獨立的「搜尋範圍」選單欄位 (移出搜尋框外獨立一欄，絕不遮擋輸入框文字) -->
         <div class="search-scope-wrapper">
           <select id="searchScopeSelect" class="search-scope-select" title="搜尋範圍">
-            <option value="all">全部欄位</option>
-            <option value="name">僅卡名</option>
-            <option value="desc">僅效果文</option>
-            <option value="archetype">🏷️ 字段</option>
-            <option value="id">僅 卡密</option>
+            <option value="all" data-i18n-tw="全部欄位" data-i18n-cn="全部栏位">全部欄位</option>
+            <option value="name" data-i18n-tw="僅卡名" data-i18n-cn="仅卡名">僅卡名</option>
+            <option value="desc" data-i18n-tw="僅效果文" data-i18n-cn="仅效果文">僅效果文</option>
+            <option value="archetype" data-i18n-tw="🏷️ 字段" data-i18n-cn="🏷️ 字段">🏷️ 字段</option>
+            <option value="id" data-i18n-tw="僅 卡密" data-i18n-cn="仅 卡密">僅 卡密</option>
           </select>
         </div>
 
@@ -232,7 +232,7 @@
       <!-- 最近搜尋紀錄 -->
       <div class="filter-section" id="searchHistorySection">
         <div class="section-label-row">
-          <div class="section-label" data-i18n-tw="最近搜尋紀錄" data-i18n-cn="最近搜索记录">🕒 最近搜尋紀錄</div>
+          <div class="section-label" data-i18n-tw="🕒 最近搜尋紀錄" data-i18n-cn="🕒 最近搜索记录">🕒 最近搜尋紀錄</div>
           <button id="btnClearSearchHistory" class="btn-clear-history" title="清除所有搜尋紀錄" data-i18n-tw="清除"
             data-i18n-cn="清除">清除</button>
         </div>
@@ -259,12 +259,12 @@
           <div class="tag-checkbox-btn" data-monster-type="16">通常</div>
           <div class="tag-checkbox-btn" data-monster-type="32">效果</div>
           <div class="tag-checkbox-btn" data-monster-type="64">融合</div>
-          <div class="tag-checkbox-btn" data-monster-type="128">儀式</div>
-          <div class="tag-checkbox-btn" data-monster-type="8192">同步</div>
+          <div class="tag-checkbox-btn" data-monster-type="128" data-i18n-tw="儀式" data-i18n-cn="仪式">儀式</div>
+          <div class="tag-checkbox-btn" data-monster-type="8192" data-i18n-tw="同步" data-i18n-cn="同调">同步</div>
           <div class="tag-checkbox-btn" data-monster-type="8388608">超量</div>
-          <div class="tag-checkbox-btn" data-monster-type="16777216">靈擺</div>
-          <div class="tag-checkbox-btn" data-monster-type="67108864">連結</div>
-          <div class="tag-checkbox-btn" data-monster-type="4096">協調</div>
+          <div class="tag-checkbox-btn" data-monster-type="16777216" data-i18n-tw="靈擺" data-i18n-cn="灵摆">靈擺</div>
+          <div class="tag-checkbox-btn" data-monster-type="67108864" data-i18n-tw="連結" data-i18n-cn="连接">連結</div>
+          <div class="tag-checkbox-btn" data-monster-type="4096" data-i18n-tw="協調" data-i18n-cn="调整">協調</div>
           <div class="tag-checkbox-btn" data-monster-type="33554432" title="規則上的「特殊召喚怪獸」：不能通常召喚，僅限依特定手續特殊召喚（如壞獸、開闢使者）"
             data-i18n-tw="特召怪" data-i18n-cn="特召怪">特召怪</div>
         </div>
@@ -275,7 +275,7 @@
         <div class="section-label-row">
           <div class="section-label" data-i18n-tw="連結標記方位 (Link Markers)" data-i18n-cn="连接标记方位 (Link Markers)">連結標記方位
             (Link Markers)</div>
-          <button class="btn-text-reset" id="btnResetLinkMarkers" title="清空箭頭">重設</button>
+          <button class="btn-text-reset" id="btnResetLinkMarkers" title="清空箭頭" data-i18n-tw="重設" data-i18n-cn="重设">重設</button>
         </div>
         <div class="link-marker-pad-container">
           <div class="link-marker-pad">
@@ -298,10 +298,10 @@
         <div class="filter-tags-grid">
           <div class="tag-checkbox-btn" data-spell-type="2">通常</div>
           <div class="tag-checkbox-btn" data-spell-type="65536">速攻</div>
-          <div class="tag-checkbox-btn" data-spell-type="131072">永續</div>
-          <div class="tag-checkbox-btn" data-spell-type="262144">裝備</div>
-          <div class="tag-checkbox-btn" data-spell-type="524288">場地</div>
-          <div class="tag-checkbox-btn" data-spell-type="128">儀式</div>
+          <div class="tag-checkbox-btn" data-spell-type="131072" data-i18n-tw="永續" data-i18n-cn="永续">永續</div>
+          <div class="tag-checkbox-btn" data-spell-type="262144" data-i18n-tw="裝備" data-i18n-cn="装备">裝備</div>
+          <div class="tag-checkbox-btn" data-spell-type="524288" data-i18n-tw="場地" data-i18n-cn="场地">場地</div>
+          <div class="tag-checkbox-btn" data-spell-type="128" data-i18n-tw="儀式" data-i18n-cn="仪式">儀式</div>
         </div>
       </div>
 
@@ -310,8 +310,8 @@
         <div class="section-label" data-i18n-tw="陷阱卡種類" data-i18n-cn="陷阱卡种类">陷阱卡種類</div>
         <div class="filter-tags-grid">
           <div class="tag-checkbox-btn" data-trap-type="4">通常</div>
-          <div class="tag-checkbox-btn" data-trap-type="131072">永續</div>
-          <div class="tag-checkbox-btn" data-trap-type="1048576">反擊</div>
+          <div class="tag-checkbox-btn" data-trap-type="131072" data-i18n-tw="永續" data-i18n-cn="永续">永續</div>
+          <div class="tag-checkbox-btn" data-trap-type="1048576" data-i18n-tw="反擊" data-i18n-cn="反击">反擊</div>
         </div>
       </div>
 
@@ -319,17 +319,17 @@
       <div class="filter-section" id="effectTagFilterSection">
         <div class="section-label-row">
           <div class="section-label" data-i18n-tw="常用效果分類" data-i18n-cn="常用效果分类">常用效果分類</div>
-          <button class="btn-text-reset" id="btnResetEffectTags" title="清空效果標籤">重設</button>
+          <button class="btn-text-reset" id="btnResetEffectTags" title="清空效果標籤" data-i18n-tw="重設" data-i18n-cn="重设">重設</button>
         </div>
         <div class="filter-tags-grid effect-tags-grid">
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="SEARCH">📥 檢索/抽牌</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="SS">⚡ 特殊召喚</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="NEGATE">🚫 效果無效</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="DESTROY">💥 破壞卡片</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="BANISH">🌀 卡片除外</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="GY">🪦 堆墓/送墓</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="BOUNCE">↩️ 回手/彈手</div>
-          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="PROTECT">🛡️ 抗性/保護</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="SEARCH" data-i18n-tw="📥 檢索/抽牌" data-i18n-cn="📥 检索/抽卡">📥 檢索/抽牌</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="SS" data-i18n-tw="⚡ 特殊召喚" data-i18n-cn="⚡ 特殊召唤">⚡ 特殊召喚</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="NEGATE" data-i18n-tw="🚫 效果無效" data-i18n-cn="🚫 效果无效">🚫 效果無效</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="DESTROY" data-i18n-tw="💥 破壞卡片" data-i18n-cn="💥 破坏卡片">💥 破壞卡片</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="BANISH" data-i18n-tw="🌀 卡片除外" data-i18n-cn="🌀 卡片除外">🌀 卡片除外</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="GY" data-i18n-tw="🪦 堆墓/送墓" data-i18n-cn="🪦 堆墓/送墓">🪦 堆墓/送墓</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="BOUNCE" data-i18n-tw="↩️ 回手/彈手" data-i18n-cn="↩️ 回手/弹手">↩️ 回手/彈手</div>
+          <div class="tag-checkbox-btn effect-tag-btn" data-effect-tag="PROTECT" data-i18n-tw="🛡️ 抗性/保護" data-i18n-cn="🛡️ 抗性/保护">🛡️ 抗性/保護</div>
         </div>
       </div>
 
@@ -342,7 +342,7 @@
           <div class="attr-chip" data-attr="EARTH" data-mask="1" title="地屬性">地</div>
           <div class="attr-chip" data-attr="WATER" data-mask="2" title="水屬性">水</div>
           <div class="attr-chip" data-attr="FIRE" data-mask="4" title="炎屬性">炎</div>
-          <div class="attr-chip" data-attr="WIND" data-mask="8" title="風屬性">風</div>
+          <div class="attr-chip" data-attr="WIND" data-mask="8" title="風屬性" data-i18n-tw="風" data-i18n-cn="风">風</div>
           <div class="attr-chip" data-attr="DIVINE" data-mask="64" title="神屬性">神</div>
         </div>
       </div>
@@ -359,7 +359,7 @@
       <div class="filter-section">
         <div class="section-label" data-i18n-tw="等級 / 階級 / Link" data-i18n-cn="等级 / 阶级 / Link">等級 / 階級 / Link</div>
         <select id="levelSelect" class="custom-select">
-          <option value="ALL">全部數值</option>
+          <option value="ALL" data-i18n-tw="全部數值" data-i18n-cn="全部数值">全部數值</option>
           <option value="1">★ 1 / Link 1</option>
           <option value="2">★ 2 / Link 2</option>
           <option value="3">★ 3 / Link 3</option>
@@ -437,7 +437,7 @@
         <div class="section-label" data-i18n-tw="禁限卡表規約 (OCG)" data-i18n-cn="禁限卡表规约 (OCG)">禁限卡表規約 (OCG)</div>
         <div class="banlist-selector">
           <div class="ban-pill active" data-ban="ALL">全部</div>
-          <div class="ban-pill" data-ban="3">無限制</div>
+          <div class="ban-pill" data-ban="3" data-i18n-tw="無限制" data-i18n-cn="无限制">無限制</div>
           <div class="ban-pill" data-ban="1">限制(1)</div>
           <div class="ban-pill" data-ban="0">禁止(0)</div>
         </div>
@@ -445,7 +445,7 @@
 
       <!-- 行動版篩選抽屜底端完成按鈕 -->
       <div class="filter-drawer-footer">
-        <button id="btnApplyFilterDrawer" class="btn-apply-filters" data-i18n-tw="完成篩選" data-i18n-cn="完成筛选">✓
+        <button id="btnApplyFilterDrawer" class="btn-apply-filters" data-i18n-tw="✓ 完成篩選" data-i18n-cn="✓ 完成筛选">✓
           完成篩選</button>
       </div>
     </aside>
@@ -573,18 +573,18 @@
         </button>
       </div>
       <div class="deck-export-btns">
-        <button class="action-btn" id="btnImportYdk" title="匯入現有 .ydk 牌組檔案或純文字清單">
+        <button class="action-btn" id="btnImportYdk" title="匯入現有 .ydk 牌組檔案或純文字清單" data-i18n-tw="📥 匯入 .ydk 牌組" data-i18n-cn="📥 导入 .ydk 卡组">
           📥 匯入 .ydk 牌組
         </button>
-        <button class="action-btn" id="btnExportYdk" title="匯出相容 EDOPRO / YGOPro 的 .ydk 格式">
+        <button class="action-btn" id="btnExportYdk" title="匯出相容 EDOPRO / YGOPro 的 .ydk 格式" data-i18n-tw="💾 匯出 .ydk 檔案" data-i18n-cn="💾 导出 .ydk 文件">
           💾 匯出 .ydk 檔案
         </button>
       </div>
       <div class="deck-export-btns">
-        <button class="action-btn" id="btnExportText" title="複製 ID 與卡名純文字">
+        <button class="action-btn" id="btnExportText" title="複製 ID 與卡名純文字" data-i18n-tw="📋 複製文字清單" data-i18n-cn="📋 复制文字清单">
           📋 複製文字清單
         </button>
-        <button class="action-btn" id="btnClearDeck" style="color:#ef4444; border-color:#7f1d1d;">
+        <button class="action-btn" id="btnClearDeck" style="color:#ef4444; border-color:#7f1d1d;" data-i18n-tw="🗑️ 清空牌組" data-i18n-cn="🗑️ 清空卡组">
           🗑️ 清空牌組
         </button>
       </div>
@@ -617,12 +617,12 @@
   <div class="deck-modal-overlay" id="deckLimitAlertModal">
     <div class="deck-modal-dialog deck-limit-dialog">
       <div class="deck-modal-header">
-        <h3 id="deckLimitAlertTitle">超出牌組上限</h3>
+        <h3 id="deckLimitAlertTitle" data-i18n-tw="超出牌組上限" data-i18n-cn="超出卡组上限">超出牌組上限</h3>
         <button class="deck-modal-close" id="btnCloseDeckLimitAlert">✕</button>
       </div>
       <div class="deck-modal-body" id="deckLimitAlertBody"></div>
       <div class="deck-modal-footer">
-        <button class="action-btn action-btn-primary" id="btnConfirmDeckLimitAlert">返回調整</button>
+        <button class="action-btn action-btn-primary" id="btnConfirmDeckLimitAlert" data-i18n-tw="返回調整" data-i18n-cn="返回调整">返回調整</button>
       </div>
     </div>
   </div>
@@ -632,7 +632,7 @@
     <div class="deck-modal-dialog add-section-dialog">
       <div class="deck-modal-header">
         <div class="add-section-header-title">
-          <span class="add-section-badge">加入牌組</span>
+          <span class="add-section-badge" data-i18n-tw="加入牌組" data-i18n-cn="加入卡组">加入牌組</span>
           <h3 id="addSectionCardName" class="add-section-card-title">卡片名稱</h3>
         </div>
         <button class="deck-modal-close" id="btnCloseAddSectionModal" title="關閉 (Esc)">✕</button>
@@ -676,8 +676,8 @@
       <div class="scanner-header">
         <div class="scanner-header-title">
           <span class="scanner-icon">📷</span>
-          <h3>鏡頭辨識查卡</h3>
-          <span class="scanner-ai-badge" id="btnScannerAiSettings" title="點擊自訂或切換 API Key">更換API</span>
+          <h3 data-i18n-tw="鏡頭辨識查卡" data-i18n-cn="镜头识别查卡">鏡頭辨識查卡</h3>
+          <span class="scanner-ai-badge" id="btnScannerAiSettings" title="點擊自訂或切換 API Key" data-i18n-tw="更換API" data-i18n-cn="更换API">更換API</span>
         </div>
         <button class="scanner-close-btn" id="btnCloseScanner" title="關閉 (Esc)">✕</button>
       </div>
@@ -728,17 +728,17 @@
 
       <!-- 底部操作工具列 -->
       <div class="scanner-toolbar">
-        <button class="scanner-tool-btn scanner-btn-shutter" id="btnScannerShutter" title="拍照立即辨識">
+        <button class="scanner-tool-btn scanner-btn-shutter" id="btnScannerShutter" title="拍照立即辨識" data-i18n-tw="📸 拍照辨識" data-i18n-cn="📸 拍照识别">
           📸 拍照辨識
         </button>
-        <button class="scanner-tool-btn" id="btnSwitchCamera" title="切換前後鏡頭">
+        <button class="scanner-tool-btn" id="btnSwitchCamera" title="切換前後鏡頭" data-i18n-tw="🔄 翻轉鏡頭" data-i18n-cn="🔄 翻转镜头">
           🔄 翻轉鏡頭
         </button>
-        <button class="scanner-tool-btn" id="btnToggleTorch" title="開關手電筒補光燈">
+        <button class="scanner-tool-btn" id="btnToggleTorch" title="開關手電筒補光燈" data-i18n-tw="🔦 補光燈" data-i18n-cn="🔦 补光灯">
           🔦 補光燈
         </button>
         <label class="scanner-tool-btn" id="btnUploadImage" title="從相簿選取卡片照片">
-          🖼️ 相簿選圖
+          <span data-i18n-tw="🖼️ 相簿選圖" data-i18n-cn="🖼️ 相册选图">🖼️ 相簿選圖</span>
           <input type="file" id="scannerFileInput" accept="image/*" style="display:none;">
         </label>
       </div>

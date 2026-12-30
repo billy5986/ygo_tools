@@ -2372,8 +2372,9 @@ body {
   pointer-events: auto;
 }
 
-/* 自選牌組代表圖示彈窗可由「線上對戰房間」(z-index: 3450) 開啟，需高於房間覆蓋層 */
-#deckCoverPickerModal.deck-modal-overlay {
+/* 自選牌組代表圖示與超出張數上限警示彈窗皆可由「線上對戰房間」(z-index: 3450) 開啟，需高於房間覆蓋層 */
+#deckCoverPickerModal.deck-modal-overlay,
+#deckLimitAlertModal.deck-modal-overlay {
   z-index: 3600;
 }
 

@@ -530,34 +530,33 @@
 
     if (type === 'KICKED') {
       toast(t('您已被房主移出房間', '您已被房主移出房间'));
+      const hadDuel = Boolean(document.getElementById('mdDuelRoot')?.classList.contains('active'));
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-        window.ygoDuel.close();
+        window.ygoDuel.close(true);
       }
       teardownRoomConnection();
-      isOverlayOpen = true;
-      renderRoomOverlay();
+      openRoomOverlay(hadDuel);
       return;
     }
 
     if (type === 'ROOM_CLOSED') {
       toast(t('房主已解散房間', '房主已解散房间'));
+      const hadDuel = Boolean(document.getElementById('mdDuelRoot')?.classList.contains('active'));
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-        window.ygoDuel.close();
+        window.ygoDuel.close(true);
       }
       teardownRoomConnection();
-      isOverlayOpen = true;
-      renderRoomOverlay();
+      openRoomOverlay(hadDuel);
       return;
     }
 
     if (type === 'DUEL_RETURN_LOBBY') {
       guestLeftCurrentDuel = false;
+      const hadDuel = Boolean(document.getElementById('mdDuelRoot')?.classList.contains('active'));
       if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-        window.ygoDuel.close();
+        window.ygoDuel.close(true);
       }
-      isOverlayOpen = true;
-      renderRoomOverlay();
-      renderFloatingRoomPill();
+      openRoomOverlay(hadDuel);
       return;
     }
 
@@ -566,13 +565,12 @@
       if (guestLeftCurrentDuel) {
         return;
       }
-      if (isOverlayOpen) {
-        isOverlayOpen = false;
-        renderRoomOverlay();
-        renderFloatingRoomPill();
+      const hadRoom = isOverlayOpen;
+      if (hadRoom) {
+        closeRoomOverlayKeepConnection(true);
       }
       if (window.ygoDuel && typeof window.ygoDuel.applyRemoteHostPacket === 'function') {
-        window.ygoDuel.applyRemoteHostPacket(payload, buildGuestDuelBridge());
+        window.ygoDuel.applyRemoteHostPacket(payload, buildGuestDuelBridge(), hadRoom);
       }
     }
   }
@@ -584,14 +582,24 @@
       sendToHost: (duelPayload) => {
         sendEnvelopeToHost('DUEL_CLIENT_PACKET', duelPayload);
       },
-      onReturnToRoom: () => {
+      onReturnToRoom: (opts) => {
         guestLeftCurrentDuel = true;
+        const fromPopState = Boolean(opts && opts.fromPopState);
+        const hadDuel = Boolean((opts && opts.hadDuel) || document.getElementById('mdDuelRoot')?.classList.contains('active'));
         if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-          window.ygoDuel.close();
+          window.ygoDuel.close(true);
         }
-        isOverlayOpen = true;
-        renderRoomOverlay();
-        renderFloatingRoomPill();
+        if (fromPopState) {
+          openRoomOverlay(false);
+          setTimeout(() => {
+            if (isOverlayOpen) {
+              const app = getApp();
+              if (app && typeof app.pushNavLayer === 'function') app.pushNavLayer('duelRoom', false);
+            }
+          }, 0);
+        } else {
+          openRoomOverlay(hadDuel);
+        }
       }
     };
   }
@@ -839,12 +847,12 @@
           conn.on('close', () => {
             if (activeRole === 'guest' && roomState) {
               toast(t('與房主的連線已中斷', '与房主的连接已中断'));
+              const hadDuel = Boolean(document.getElementById('mdDuelRoot')?.classList.contains('active'));
               if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-                window.ygoDuel.close();
+                window.ygoDuel.close(true);
               }
               teardownRoomConnection();
-              isOverlayOpen = true;
-              renderRoomOverlay();
+              openRoomOverlay(hadDuel);
             }
           });
         });
@@ -977,21 +985,25 @@
     );
     broadcastRoomState();
 
-    isOverlayOpen = false;
-    renderRoomOverlay();
-    renderFloatingRoomPill();
+    const hadRoom = isOverlayOpen;
+    if (hadRoom) {
+      closeRoomOverlayKeepConnection(true);
+    }
 
     window.ygoDuel.startRoomHostDuel({
       roomCode: activeRoomCode,
       localClientId,
       matchFormat,
+      replaceHistoryLayer: hadRoom,
       playerA: { clientId: idA, name: memA.name, deck: deckA },
       playerB: { clientId: idB, name: memB.name, deck: deckB },
       spectators,
       sendDuelPacket: (targetIdOrNull, duelPayload) => {
         sendEnvelopeFromHost(targetIdOrNull, 'DUEL_HOST_PACKET', duelPayload);
       },
-      onReturnToRoom: (resultSummaryText) => {
+      onReturnToRoom: (resultSummaryText, opts) => {
+        const fromPopState = Boolean(opts && opts.fromPopState);
+        const hadDuel = Boolean((opts && opts.hadDuel) || document.getElementById('mdDuelRoot')?.classList.contains('active'));
         if (roomState) {
           roomState.status = 'lobby';
           if (resultSummaryText) {
@@ -1001,11 +1013,19 @@
           broadcastRoomState();
         }
         if (window.ygoDuel && typeof window.ygoDuel.close === 'function') {
-          window.ygoDuel.close();
+          window.ygoDuel.close(true);
         }
-        isOverlayOpen = true;
-        renderRoomOverlay();
-        renderFloatingRoomPill();
+        if (fromPopState) {
+          openRoomOverlay(false);
+          setTimeout(() => {
+            if (isOverlayOpen) {
+              const app = getApp();
+              if (app && typeof app.pushNavLayer === 'function') app.pushNavLayer('duelRoom', false);
+            }
+          }, 0);
+        } else {
+          openRoomOverlay(hadDuel);
+        }
       }
     });
   }
@@ -1378,6 +1398,8 @@
         if (e.key !== 'Escape' || !isOverlayOpen) return;
         const coverM = document.getElementById('deckCoverPickerModal');
         if (coverM && coverM.classList.contains('open')) return;
+        const limitM = document.getElementById('deckLimitAlertModal');
+        if (limitM && limitM.classList.contains('open')) return;
         closeRoomOverlayKeepConnection();
       });
     }
@@ -1422,9 +1444,13 @@
     const editDeckBtn = document.getElementById('droomBtnEditDeck');
     if (editDeckBtn) {
       editDeckBtn.addEventListener('click', () => {
-        closeRoomOverlayKeepConnection();
-        const btnTray = document.getElementById('btnDeckTray');
-        if (btnTray) btnTray.click();
+        closeRoomOverlayKeepConnection(true);
+        if (app && typeof app.openDeckDrawer === 'function') {
+          app.openDeckDrawer(true);
+        } else {
+          const btnTray = document.getElementById('btnDeckTray');
+          if (btnTray) btnTray.click();
+        }
       });
     }
 
@@ -1455,7 +1481,6 @@
     const vsAiBtn = document.getElementById('droomVsAiQuickBtn');
     if (vsAiBtn) {
       vsAiBtn.addEventListener('click', () => {
-        closeRoomOverlayKeepConnection();
         if (window.ygoDuel && typeof window.ygoDuel.open === 'function') {
           window.ygoDuel.open();
         }
@@ -1584,16 +1609,30 @@
     }
   }
 
-  function openRoomOverlay() {
+  function openRoomOverlay(replaceHistoryLayer = false) {
+    const wasOpen = isOverlayOpen;
     isOverlayOpen = true;
     renderRoomOverlay();
     renderFloatingRoomPill();
+    if (!wasOpen) {
+      const app = getApp();
+      if (app && typeof app.pushNavLayer === 'function') {
+        app.pushNavLayer('duelRoom', replaceHistoryLayer === true);
+      }
+    }
   }
 
-  function closeRoomOverlayKeepConnection() {
+  function closeRoomOverlayKeepConnection(skipHistoryOrEvent = false) {
+    const wasOpen = isOverlayOpen;
     isOverlayOpen = false;
     renderRoomOverlay();
     renderFloatingRoomPill();
+    if (wasOpen) {
+      const app = getApp();
+      if (app && typeof app.popNavLayer === 'function') {
+        app.popNavLayer('duelRoom', skipHistoryOrEvent === true);
+      }
+    }
   }
 
   function checkUrlRoomInvite() {
